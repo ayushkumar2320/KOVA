@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.database.session import db_manager, dispose_engine
-from app.routers import health
+from app.routers import admin, auth, cart, categories, health, orders, products, wishlist
 
 logging.basicConfig(
     level=logging.INFO if not settings.DEBUG else logging.DEBUG,
@@ -66,6 +66,15 @@ def create_app() -> FastAPI:
     # Health check endpoints (root and versioned prefix)
     app.include_router(health.router)
     app.include_router(health.router, prefix=settings.API_V1_PREFIX)
+
+    # Domain API routers under /api/v1
+    app.include_router(auth.router, prefix=settings.API_V1_PREFIX)
+    app.include_router(categories.router, prefix=settings.API_V1_PREFIX)
+    app.include_router(products.router, prefix=settings.API_V1_PREFIX)
+    app.include_router(cart.router, prefix=settings.API_V1_PREFIX)
+    app.include_router(wishlist.router, prefix=settings.API_V1_PREFIX)
+    app.include_router(orders.router, prefix=settings.API_V1_PREFIX)
+    app.include_router(admin.router, prefix=settings.API_V1_PREFIX)
 
     @app.get("/", tags=["Root"])
     async def root() -> dict[str, str]:

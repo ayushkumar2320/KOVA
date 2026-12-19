@@ -1,7 +1,10 @@
 from datetime import datetime
-from typing import Any, List, Optional
+from math import ceil
+from typing import Any, Generic, List, Optional, TypeVar
 
 from pydantic import BaseModel, Field
+
+T = TypeVar("T")
 
 
 class DatabaseStatus(BaseModel):
@@ -28,3 +31,27 @@ class ErrorResponse(BaseModel):
     path: str
     timestamp: str
     details: Optional[Any] = None
+
+
+class MessageResponse(BaseModel):
+    message: str
+
+
+class PaginatedResponse(BaseModel, Generic[T]):
+    """Standard paginated list envelope."""
+
+    items: List[T]
+    total: int = Field(ge=0)
+    page: int = Field(ge=1)
+    page_size: int = Field(ge=1)
+    total_pages: int = Field(ge=0)
+
+    @classmethod
+    def build(cls, items: List[T], total: int, page: int, page_size: int) -> "PaginatedResponse[T]":
+        return cls(
+            items=items,
+            total=total,
+            page=page,
+            page_size=page_size,
+            total_pages=ceil(total / page_size) if total > 0 else 0,
+        )

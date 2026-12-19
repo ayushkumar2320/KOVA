@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ProfileResponse(BaseModel):
@@ -13,6 +13,13 @@ class ProfileResponse(BaseModel):
     phone: Optional[str] = None
     role: Literal["customer", "admin"] = "customer"
     created_at: Optional[datetime] = None
+
+
+class ProfileUpdate(BaseModel):
+    """Allowed self-service profile fields (role is intentionally excluded)."""
+
+    full_name: Optional[str] = Field(default=None, min_length=1, max_length=150)
+    phone: Optional[str] = Field(default=None, min_length=5, max_length=20)
 
 
 class AuthenticatedUser(BaseModel):
