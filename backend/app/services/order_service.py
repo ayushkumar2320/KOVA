@@ -15,88 +15,63 @@ ALLOWED_ORDER_TRANSITIONS: dict[str, set[str]] = {
 }
 
 
-def _authoritative_unit_price(product) -> Decimal:
-    raw = product.discount_price if product.discount_price is not None else product.price
-    return Decimal(str(raw)).quantize(Decimal("0.01"))
+def _map_rpc_error(exc: Exception) -> HTTPException:
+    """Translate PostgreSQL RPC exception codes/messages into clean HTTP errors."""
+    msg = str(exc)
+    if "CART_EMPTY" in msg:
+        return HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Your cart is empty",
+        )
+    if "ORDER_NOT_FOUND" in msg:
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found",
+        )
+    if "INSUFFICIENT_STOCK" in msg:
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Insufficient stock for one or more items in your cart",
+        )
+    if "PRODUCT_UNAVAILABLE" in msg:
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="One or more items in your cart are no longer available",
+        )
+    if "INVALID_TRANSITION" in msg:
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Order cannot be transitioned to the requested status",
+        )
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Order transaction failed",
+    )
 
 
 class OrderService:
-    def __init__(self, order_repo, cart_repo, product_repo, db=None) -> None:
+    def __init__(self, order_repo, cart_repo=None, product_repo=None, db=None) -> None:
         self.order_repo = order_repo
         self.cart_repo = cart_repo
         self.product_repo = product_repo
         self.db = db
 
     async def checkout_from_cart(self, user_id: UUID, payload: OrderCreate) -> OrderResponse:
-        """Create an order solely from the user's persisted cart & authoritative DB prices.
+        """Execute atomic checkout via PostgreSQL RPC `create_order_from_cart`.
 
-        Atomically decrements stock for every variant inside one database transaction.
-        If any variant lacks sufficient stock, the entire transaction rolls back.
+        Never runs checkout as separate non-atomic REST requests.
         """
-        cart = await self.cart_repo.get_by_user_id(user_id)
-        if cart is None or not cart.items:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Your cart is empty",
-            )
-
-        items_data: list[dict] = []
-        total_amount = Decimal("0.00")
+        shipping_payload = payload.shipping_address.model_dump()
+        if payload.delivery_instructions:
+            shipping_payload["delivery_instructions"] = payload.delivery_instructions
 
         try:
-            for ci in cart.items:
-                variant = ci.variant
-                product = variant.product if variant is not None else None
-                if variant is None or product is None or not product.is_active:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="One or more items in your cart are no longer available",
-                    )
-
-                decremented = await self.product_repo.decrement_stock_atomic(
-                    variant.id, ci.quantity
-                )
-                if not decremented:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=(
-                            f"Insufficient stock for {product.name} "
-                            f"({variant.color}, {variant.size})"
-                        ),
-                    )
-
-                unit_price = _authoritative_unit_price(product)
-                total_amount += unit_price * ci.quantity
-                items_data.append(
-                    {
-                        "product_id": product.id,
-                        "variant_id": variant.id,
-                        "quantity": ci.quantity,
-                        "price": unit_price,
-                    }
-                )
-
-            shipping_payload = payload.shipping_address.model_dump()
-            if payload.delivery_instructions:
-                shipping_payload["delivery_instructions"] = payload.delivery_instructions
-
-            order = await self.order_repo.create(
-                user_id=user_id,
-                total_amount=total_amount.quantize(Decimal("0.01")),
-                shipping_address=shipping_payload,
-                items_data=items_data,
-                status="pending",
-                payment_status="pending",
-            )
-            await self.cart_repo.clear_cart(cart.id)
-
-            if self.db is not None:
-                await self.db.commit()
+            order = await self.order_repo.create_from_cart_rpc(user_id, shipping_payload)
             return OrderResponse.model_validate(order)
-        except Exception:
-            if self.db is not None:
-                await self.db.rollback()
+        except HTTPException:
             raise
+        except Exception as exc:
+            raise _map_rpc_error(exc) from exc
 
     async def list_my_orders(
         self, user_id: UUID, page: int = 1, page_size: int = 20
@@ -119,32 +94,18 @@ class OrderService:
         return OrderResponse.model_validate(order)
 
     async def cancel_my_order(self, user_id: UUID, order_id: int) -> OrderResponse:
-        order = await self.order_repo.get_by_id(order_id)
-        if order is None or order.user_id != user_id:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Order not found",
-            )
-        if "cancelled" not in ALLOWED_ORDER_TRANSITIONS.get(order.status or "", set()):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Order in status '{order.status}' cannot be cancelled",
-            )
-
+        """Atomically cancel an order and restore variant stock via PostgreSQL RPC."""
         try:
-            for item in order.items:
-                if item.variant_id is not None:
-                    await self.product_repo.increment_stock_atomic(
-                        item.variant_id, item.quantity
-                    )
-            updated = await self.order_repo.update_status(order, status="cancelled")
-            if self.db is not None:
-                await self.db.commit()
+            updated = await self.order_repo.cancel_and_restore_stock_rpc(
+                order_id=order_id,
+                actor_user_id=user_id,
+                is_admin=False,
+            )
             return OrderResponse.model_validate(updated)
-        except Exception:
-            if self.db is not None:
-                await self.db.rollback()
+        except HTTPException:
             raise
+        except Exception as exc:
+            raise _map_rpc_error(exc) from exc
 
     async def list_all_orders(
         self,
@@ -161,7 +122,10 @@ class OrderService:
         )
 
     async def admin_update_order(
-        self, order_id: int, payload: OrderStatusUpdate
+        self,
+        order_id: int,
+        payload: OrderStatusUpdate,
+        acting_admin_id: UUID | None = None,
     ) -> OrderResponse:
         order = await self.order_repo.get_by_id(order_id)
         if order is None:
@@ -182,22 +146,27 @@ class OrderService:
                     ),
                 )
 
-        try:
-            if new_status == "cancelled" and order.status != "cancelled":
-                for item in order.items:
-                    if item.variant_id is not None:
-                        await self.product_repo.increment_stock_atomic(
-                            item.variant_id, item.quantity
-                        )
-            updated = await self.order_repo.update_status(
-                order,
-                status=new_status,
-                payment_status=payload.payment_status,
-            )
-            if self.db is not None:
-                await self.db.commit()
+        if new_status == "cancelled" and order.status != "cancelled":
+            try:
+                updated = await self.order_repo.cancel_and_restore_stock_rpc(
+                    order_id=order_id,
+                    actor_user_id=acting_admin_id or order.user_id,
+                    is_admin=True,
+                )
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise _map_rpc_error(exc) from exc
+
+            if payload.payment_status is not None:
+                updated = await self.order_repo.update_status(
+                    updated, payment_status=payload.payment_status
+                )
             return OrderResponse.model_validate(updated)
-        except Exception:
-            if self.db is not None:
-                await self.db.rollback()
-            raise
+
+        updated = await self.order_repo.update_status(
+            order,
+            status=new_status,
+            payment_status=payload.payment_status,
+        )
+        return OrderResponse.model_validate(updated)

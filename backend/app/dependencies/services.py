@@ -1,7 +1,7 @@
 from fastapi import Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+from supabase import AsyncClient
 
-from app.database.session import get_db
+from app.database.supabase_client import get_supabase_client
 from app.repositories import (
     CartRepository,
     CategoryRepository,
@@ -20,35 +20,45 @@ from app.services import (
 )
 
 
-def get_auth_service(db: AsyncSession = Depends(get_db)) -> AuthService:
-    return AuthService(ProfileRepository(db), db=db)
+def get_auth_service(
+    client: AsyncClient = Depends(get_supabase_client),
+) -> AuthService:
+    return AuthService(ProfileRepository(client))
 
 
-def get_product_service(db: AsyncSession = Depends(get_db)) -> ProductService:
-    return ProductService(ProductRepository(db), CategoryRepository(db), db=db)
+def get_product_service(
+    client: AsyncClient = Depends(get_supabase_client),
+) -> ProductService:
+    return ProductService(ProductRepository(client), CategoryRepository(client))
 
 
-def get_cart_service(db: AsyncSession = Depends(get_db)) -> CartService:
-    return CartService(CartRepository(db), ProductRepository(db), db=db)
+def get_cart_service(
+    client: AsyncClient = Depends(get_supabase_client),
+) -> CartService:
+    return CartService(CartRepository(client), ProductRepository(client))
 
 
-def get_wishlist_service(db: AsyncSession = Depends(get_db)) -> WishlistService:
-    return WishlistService(WishlistRepository(db), ProductRepository(db), db=db)
+def get_wishlist_service(
+    client: AsyncClient = Depends(get_supabase_client),
+) -> WishlistService:
+    return WishlistService(WishlistRepository(client), ProductRepository(client))
 
 
-def get_order_service(db: AsyncSession = Depends(get_db)) -> OrderService:
+def get_order_service(
+    client: AsyncClient = Depends(get_supabase_client),
+) -> OrderService:
     return OrderService(
-        OrderRepository(db),
-        CartRepository(db),
-        ProductRepository(db),
-        db=db,
+        OrderRepository(client),
+        CartRepository(client),
+        ProductRepository(client),
     )
 
 
-def get_admin_service(db: AsyncSession = Depends(get_db)) -> AdminService:
+def get_admin_service(
+    client: AsyncClient = Depends(get_supabase_client),
+) -> AdminService:
     return AdminService(
-        ProductRepository(db),
-        OrderRepository(db),
-        ProfileRepository(db),
-        db=db,
+        ProductRepository(client),
+        OrderRepository(client),
+        ProfileRepository(client),
     )

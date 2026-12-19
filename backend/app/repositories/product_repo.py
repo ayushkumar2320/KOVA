@@ -1,211 +1,236 @@
-from sqlalchemy import exists, func, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from decimal import Decimal
+from typing import Any
 
-from app.models.category import Category
-from app.models.product import Product, ProductVariant
+from supabase import AsyncClient
+
+from app.database.records import ProductRecord, ProductVariantRecord
 from app.schemas.product import ProductFilterParams
 
 
-class ProductRepository:
-    def __init__(self, db: AsyncSession) -> None:
-        self.db = db
+def _json_safe(data: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in data.items():
+        if isinstance(v, Decimal):
+            out[k] = float(v)
+        else:
+            out[k] = v
+    return out
 
-    def _base_options(self):
-        return (selectinload(Product.category), selectinload(Product.variants))
+
+class ProductRepository:
+    def __init__(self, client: AsyncClient) -> None:
+        self.client = client
+
+    _SELECT_FULL = "*, categories(*), product_variants(*)"
 
     async def list_filtered(
         self, filters: ProductFilterParams
-    ) -> tuple[list[Product], int]:
-        stmt = select(Product).options(*self._base_options())
-        count_stmt = select(func.count(Product.id))
+    ) -> tuple[list[ProductRecord], int]:
+        use_cat_inner = bool(filters.category)
+        use_var_inner = bool(filters.color or filters.size or filters.in_stock is True)
 
-        conditions = []
+        cat_embed = "categories!inner(*)" if use_cat_inner else "categories(*)"
+        var_embed = "product_variants!inner(*)" if use_var_inner else "product_variants(*)"
+        select_expr = f"*, {cat_embed}, {var_embed}"
+
+        query = self.client.table("products").select(select_expr, count="exact")
+
         if filters.is_active is not None:
-            conditions.append(Product.is_active.is_(filters.is_active))
+            query = query.eq("is_active", filters.is_active)
         if filters.category_id is not None:
-            conditions.append(Product.category_id == filters.category_id)
+            query = query.eq("category_id", filters.category_id)
         if filters.category:
-            cat_exists = exists(
-                select(Category.id).where(
-                    Category.id == Product.category_id,
-                    func.lower(Category.slug) == filters.category.strip().lower(),
-                )
-            )
-            conditions.append(cat_exists)
+            query = query.ilike("categories.slug", filters.category.strip().lower())
         if filters.search:
-            term = f"%{filters.search.strip()}%"
-            conditions.append(
-                or_(
-                    Product.name.ilike(term),
-                    Product.description.ilike(term),
-                    Product.fabric.ilike(term),
-                    Product.fit.ilike(term),
-                )
+            term = filters.search.strip().replace(",", " ")
+            query = query.or_(
+                f"name.ilike.%{term}%,description.ilike.%{term}%,"
+                f"fabric.ilike.%{term}%,fit.ilike.%{term}%"
             )
+        if filters.color:
+            query = query.ilike("product_variants.color", filters.color.strip())
+        if filters.size:
+            query = query.ilike("product_variants.size", filters.size.strip())
+        if filters.in_stock is True:
+            query = query.gt("product_variants.stock", 0)
 
-        effective_price = func.coalesce(Product.discount_price, Product.price)
+        # Effective price filtering (handles both discounted and regular products)
+        needs_post_filter = (
+            filters.min_price is not None
+            or filters.max_price is not None
+            or filters.in_stock is False
+            or filters.sort in ("price_asc", "price_desc")
+        )
+
+        if filters.sort == "name_asc":
+            query = query.order("name", desc=False).order("id", desc=True)
+        elif filters.sort == "price_asc":
+            query = query.order("price", desc=False).order("id", desc=True)
+        elif filters.sort == "price_desc":
+            query = query.order("price", desc=True).order("id", desc=True)
+        else:
+            query = query.order("created_at", desc=True).order("id", desc=True)
+
+        if not needs_post_filter:
+            start = (filters.page - 1) * filters.page_size
+            end = start + filters.page_size - 1
+            resp = await query.range(start, end).execute()
+            items = [ProductRecord.from_row(r) for r in (resp.data or [])]
+            total = int(resp.count if resp.count is not None else len(items))
+            return items, total
+
+        # When filtering/sorting by COALESCE(discount_price, price) or in_stock=False,
+        # evaluate accurately on effective price to keep pagination totals exact.
+        resp = await query.execute()
+        all_items = [ProductRecord.from_row(r) for r in (resp.data or [])]
+
+        def eff_price(p: ProductRecord) -> Decimal:
+            return p.discount_price if p.discount_price is not None else p.price
+
         if filters.min_price is not None:
-            conditions.append(effective_price >= filters.min_price)
+            all_items = [p for p in all_items if eff_price(p) >= filters.min_price]
         if filters.max_price is not None:
-            conditions.append(effective_price <= filters.max_price)
-
-        if filters.color or filters.size or filters.in_stock is True:
-            var_conds = [ProductVariant.product_id == Product.id]
-            if filters.color:
-                var_conds.append(func.lower(ProductVariant.color) == filters.color.strip().lower())
-            if filters.size:
-                var_conds.append(func.upper(ProductVariant.size) == filters.size.strip().upper())
-            if filters.in_stock is True:
-                var_conds.append(ProductVariant.stock > 0)
-            conditions.append(exists(select(ProductVariant.id).where(*var_conds)))
-        elif filters.in_stock is False:
-            in_stock_exists = exists(
-                select(ProductVariant.id).where(
-                    ProductVariant.product_id == Product.id,
-                    ProductVariant.stock > 0,
-                )
-            )
-            conditions.append(~in_stock_exists)
-
-        if conditions:
-            stmt = stmt.where(*conditions)
-            count_stmt = count_stmt.where(*conditions)
+            all_items = [p for p in all_items if eff_price(p) <= filters.max_price]
+        if filters.in_stock is False:
+            all_items = [p for p in all_items if all(v.stock == 0 for v in p.variants)]
 
         if filters.sort == "price_asc":
-            stmt = stmt.order_by(effective_price.asc(), Product.id.desc())
+            all_items.sort(key=lambda p: (eff_price(p), -p.id))
         elif filters.sort == "price_desc":
-            stmt = stmt.order_by(effective_price.desc(), Product.id.desc())
-        elif filters.sort == "name_asc":
-            stmt = stmt.order_by(Product.name.asc(), Product.id.desc())
-        else:
-            stmt = stmt.order_by(Product.created_at.desc(), Product.id.desc())
+            all_items.sort(key=lambda p: (-eff_price(p), -p.id))
 
-        offset = (filters.page - 1) * filters.page_size
-        stmt = stmt.offset(offset).limit(filters.page_size)
+        total = len(all_items)
+        start = (filters.page - 1) * filters.page_size
+        return all_items[start : start + filters.page_size], total
 
-        total = int((await self.db.execute(count_stmt)).scalar_one())
-        items = list((await self.db.execute(stmt)).scalars().unique().all())
-        return items, total
-
-    async def get_by_id(self, product_id: int) -> Product | None:
-        result = await self.db.execute(
-            select(Product).options(*self._base_options()).where(Product.id == product_id)
+    async def get_by_id(self, product_id: int) -> ProductRecord | None:
+        resp = (
+            await self.client.table("products")
+            .select(self._SELECT_FULL)
+            .eq("id", product_id)
+            .limit(1)
+            .execute()
         )
-        return result.scalar_one_or_none()
+        return ProductRecord.from_row(resp.data[0]) if resp.data else None
 
-    async def get_by_slug(self, slug: str) -> Product | None:
-        result = await self.db.execute(
-            select(Product).options(*self._base_options()).where(Product.slug == slug)
+    async def get_by_slug(self, slug: str) -> ProductRecord | None:
+        resp = (
+            await self.client.table("products")
+            .select(self._SELECT_FULL)
+            .eq("slug", slug)
+            .limit(1)
+            .execute()
         )
-        return result.scalar_one_or_none()
+        return ProductRecord.from_row(resp.data[0]) if resp.data else None
 
-    async def create(self, data: dict, variants_data: list[dict]) -> Product:
-        product = Product(**data)
-        for v in variants_data:
-            product.variants.append(ProductVariant(**v))
-        self.db.add(product)
-        await self.db.flush()
+    async def create(self, data: dict, variants_data: list[dict]) -> ProductRecord:
+        resp = (
+            await self.client.table("products")
+            .insert(_json_safe(data))
+            .execute()
+        )
+        product_id = int(resp.data[0]["id"])
+
+        if variants_data:
+            rows = [{**v, "product_id": product_id} for v in variants_data]
+            try:
+                await self.client.table("product_variants").insert(rows).execute()
+            except Exception:
+                # Compensating cleanup if variant insert fails
+                await self.client.table("products").delete().eq("id", product_id).execute()
+                raise
+
+        loaded = await self.get_by_id(product_id)
+        return loaded or ProductRecord.from_row(resp.data[0])
+
+    async def update(self, product: ProductRecord, data: dict) -> ProductRecord:
+        await (
+            self.client.table("products")
+            .update(_json_safe(data))
+            .eq("id", product.id)
+            .execute()
+        )
         loaded = await self.get_by_id(product.id)
         return loaded or product
 
-    async def update(self, product: Product, data: dict) -> Product:
-        for field, value in data.items():
-            setattr(product, field, value)
-        await self.db.flush()
-        loaded = await self.get_by_id(product.id)
-        return loaded or product
+    async def delete(self, product: ProductRecord) -> None:
+        await self.client.table("products").delete().eq("id", product.id).execute()
 
-    async def delete(self, product: Product) -> None:
-        await self.db.delete(product)
-        await self.db.flush()
-
-    async def list_variants(self, product_id: int) -> list[ProductVariant]:
-        result = await self.db.execute(
-            select(ProductVariant)
-            .where(ProductVariant.product_id == product_id)
-            .order_by(ProductVariant.color.asc(), ProductVariant.size.asc())
+    async def list_variants(self, product_id: int) -> list[ProductVariantRecord]:
+        resp = (
+            await self.client.table("product_variants")
+            .select("*")
+            .eq("product_id", product_id)
+            .order("color", desc=False)
+            .order("size", desc=False)
+            .execute()
         )
-        return list(result.scalars().all())
+        return [ProductVariantRecord.from_row(r) for r in (resp.data or [])]
 
-    async def get_variant_by_id(self, variant_id: int) -> ProductVariant | None:
-        result = await self.db.execute(
-            select(ProductVariant)
-            .options(selectinload(ProductVariant.product))
-            .where(ProductVariant.id == variant_id)
+    async def get_variant_by_id(self, variant_id: int) -> ProductVariantRecord | None:
+        resp = (
+            await self.client.table("product_variants")
+            .select("*, products(*)")
+            .eq("id", variant_id)
+            .limit(1)
+            .execute()
         )
-        return result.scalar_one_or_none()
+        return ProductVariantRecord.from_row(resp.data[0]) if resp.data else None
 
     async def get_variant_by_attrs(
         self, product_id: int, color: str, size: str
-    ) -> ProductVariant | None:
-        result = await self.db.execute(
-            select(ProductVariant).where(
-                ProductVariant.product_id == product_id,
-                func.lower(ProductVariant.color) == color.strip().lower(),
-                func.upper(ProductVariant.size) == size.strip().upper(),
-            )
+    ) -> ProductVariantRecord | None:
+        resp = (
+            await self.client.table("product_variants")
+            .select("*")
+            .eq("product_id", product_id)
+            .ilike("color", color.strip())
+            .ilike("size", size.strip())
+            .limit(1)
+            .execute()
         )
-        return result.scalar_one_or_none()
+        return ProductVariantRecord.from_row(resp.data[0]) if resp.data else None
 
-    async def add_variant(self, product_id: int, data: dict) -> ProductVariant:
-        variant = ProductVariant(product_id=product_id, **data)
-        self.db.add(variant)
-        await self.db.flush()
-        await self.db.refresh(variant)
-        return variant
-
-    async def update_variant(self, variant: ProductVariant, data: dict) -> ProductVariant:
-        for field, value in data.items():
-            setattr(variant, field, value)
-        await self.db.flush()
-        await self.db.refresh(variant)
-        return variant
-
-    async def delete_variant(self, variant: ProductVariant) -> None:
-        await self.db.delete(variant)
-        await self.db.flush()
-
-    async def decrement_stock_atomic(self, variant_id: int, quantity: int) -> bool:
-        """Atomically decrement variant stock only when sufficient inventory exists."""
-        result = await self.db.execute(
-            update(ProductVariant)
-            .where(
-                ProductVariant.id == variant_id,
-                ProductVariant.stock >= quantity,
-            )
-            .values(stock=ProductVariant.stock - quantity)
+    async def add_variant(self, product_id: int, data: dict) -> ProductVariantRecord:
+        resp = (
+            await self.client.table("product_variants")
+            .insert({**data, "product_id": product_id})
+            .execute()
         )
-        return (result.rowcount or 0) == 1
+        return ProductVariantRecord.from_row(resp.data[0])
 
-    async def increment_stock_atomic(self, variant_id: int, quantity: int) -> None:
-        """Atomically restore variant stock (e.g. on order cancellation)."""
-        await self.db.execute(
-            update(ProductVariant)
-            .where(ProductVariant.id == variant_id)
-            .values(stock=func.coalesce(ProductVariant.stock, 0) + quantity)
+    async def update_variant(
+        self, variant: ProductVariantRecord, data: dict
+    ) -> ProductVariantRecord:
+        resp = (
+            await self.client.table("product_variants")
+            .update(data)
+            .eq("id", variant.id)
+            .execute()
         )
+        return ProductVariantRecord.from_row(resp.data[0])
+
+    async def delete_variant(self, variant: ProductVariantRecord) -> None:
+        await self.client.table("product_variants").delete().eq("id", variant.id).execute()
 
     async def count_summary(self, low_stock_threshold: int = 5) -> dict[str, int]:
-        total = int((await self.db.execute(select(func.count(Product.id)))).scalar_one())
-        active = int(
-            (
-                await self.db.execute(
-                    select(func.count(Product.id)).where(Product.is_active.is_(True))
-                )
-            ).scalar_one()
+        total = await self.client.table("products").select("id", count="exact").limit(1).execute()
+        active = (
+            await self.client.table("products")
+            .select("id", count="exact")
+            .eq("is_active", True)
+            .limit(1)
+            .execute()
         )
-        low_stock = int(
-            (
-                await self.db.execute(
-                    select(func.count(ProductVariant.id)).where(
-                        ProductVariant.stock <= low_stock_threshold
-                    )
-                )
-            ).scalar_one()
+        low_stock = (
+            await self.client.table("product_variants")
+            .select("id", count="exact")
+            .lte("stock", low_stock_threshold)
+            .limit(1)
+            .execute()
         )
         return {
-            "total_products": total,
-            "active_products": active,
-            "low_stock_variants": low_stock,
+            "total_products": int(total.count or 0),
+            "active_products": int(active.count or 0),
+            "low_stock_variants": int(low_stock.count or 0),
         }

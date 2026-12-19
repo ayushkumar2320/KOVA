@@ -1,11 +1,7 @@
 from functools import lru_cache
-from pathlib import Path
 from typing import List
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-BACKEND_DIR = Path(__file__).resolve().parents[2]
-DEFAULT_SUPABASE_CA = BACKEND_DIR / "certs" / "prod-ca-2021.crt"
 
 
 class Settings(BaseSettings):
@@ -27,21 +23,17 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"
     PORT: int = 8000
 
-    # Supabase PostgreSQL configuration (SQLAlchemy 2.0 + asyncpg)
-    DATABASE_URL: str = ""
-    DB_ECHO: bool = False
-    DB_POOL_SIZE: int = 5
-    DB_MAX_OVERFLOW: int = 10
-    DB_CONNECT_TIMEOUT: int = 10
-    DB_SSL_CA_PATH: str = str(DEFAULT_SUPABASE_CA)
+    # Supabase HTTPS REST API (PostgREST over port 443)
+    # NEVER expose SUPABASE_SERVICE_ROLE_KEY in React / frontend code.
+    SUPABASE_URL: str = ""
+    SUPABASE_SERVICE_ROLE_KEY: str = ""
+    SUPABASE_ANON_KEY: str = ""
+    SUPABASE_JWT_SECRET: str = ""
+    SUPABASE_TIMEOUT_SECONDS: float = 15.0
 
     # CORS configuration (comma-separated origins)
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Supabase Auth JWT verification (backend only — never expose service-role keys to frontend)
-    SUPABASE_URL: str = ""
-    SUPABASE_ANON_KEY: str = ""
-    SUPABASE_JWT_SECRET: str = ""
     JWT_SECRET_KEY: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 60

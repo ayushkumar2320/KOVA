@@ -72,15 +72,13 @@ async def test_checkout_rolls_back_on_partial_stock_failure(
 
     # Simulate another buyer depleting hoodie stock right before checkout
     hoodie_l.stock = 0
-    rollbacks_before = session.rollbacks
 
     with pytest.raises(HTTPException) as exc:
         await services["order"].checkout_from_cart(
             alice.id, OrderCreate(shipping_address=_address())
         )
     assert exc.value.status_code == 409
-    assert session.rollbacks == rollbacks_before + 1
-    # Tee stock MUST be restored by rollback
+    # Tee stock MUST remain untouched (atomic RPC rollback semantics)
     assert (await repos["product"].get_variant_by_id(tee_m.id)).stock == 5
 
 

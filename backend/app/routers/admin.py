@@ -231,9 +231,10 @@ async def list_all_orders(
 async def update_order(
     order_id: int,
     payload: OrderStatusUpdate,
+    current_admin: AuthenticatedUser = Depends(require_admin),
     service: OrderService = Depends(get_order_service),
 ) -> OrderResponse:
-    return await service.admin_update_order(order_id, payload)
+    return await service.admin_update_order(order_id, payload, acting_admin_id=current_admin.id)
 
 
 # --- Users Management ---

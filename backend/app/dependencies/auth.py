@@ -3,12 +3,11 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from supabase import AsyncClient
 
 from app.core.security import verify_supabase_jwt
-from app.database.session import get_db
-from app.models.profile import Profile
+from app.database.supabase_client import get_supabase_client
+from app.repositories.profile_repo import ProfileRepository
 from app.schemas.auth import AuthenticatedUser
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -16,7 +15,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: AsyncSession = Depends(get_db),
+    client: AsyncClient = Depends(get_supabase_client),
 ) -> AuthenticatedUser:
     """Validate Supabase Auth JWT and load the user's role from `public.profiles`."""
     if not credentials or credentials.scheme.lower() != "bearer":
@@ -35,8 +34,7 @@ async def get_current_user(
             detail="Invalid or expired authentication token",
         )
 
-    result = await db.execute(select(Profile).where(Profile.id == user_id))
-    profile = result.scalar_one_or_none()
+    profile = await ProfileRepository(client).get_by_id(user_id)
     if profile is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

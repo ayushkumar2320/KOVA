@@ -4,6 +4,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 import pytest
 
+from app.database.supabase_client import get_supabase_client
 from app.dependencies.auth import get_current_user
 from app.dependencies.services import get_admin_service
 from app.main import app
@@ -44,6 +45,7 @@ async def test_self_profile_update_cannot_escalate_role(services, users):
 @pytest.mark.asyncio
 async def test_admin_http_routes_enforce_auth_and_role(services, users, seeded_catalog):
     app.dependency_overrides[get_admin_service] = lambda: services["admin"]
+    app.dependency_overrides[get_supabase_client] = lambda: object()
     try:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://testserver") as ac:

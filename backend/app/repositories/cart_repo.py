@@ -1,79 +1,82 @@
 from uuid import UUID
 
-from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from supabase import AsyncClient
 
-from app.models.cart import Cart, CartItem
-from app.models.product import ProductVariant
+from app.database.records import CartItemRecord, CartRecord
 
 
 class CartRepository:
-    def __init__(self, db: AsyncSession) -> None:
-        self.db = db
+    def __init__(self, client: AsyncClient) -> None:
+        self.client = client
 
-    def _cart_options(self):
-        return (
-            selectinload(Cart.items)
-            .selectinload(CartItem.variant)
-            .selectinload(ProductVariant.product),
+    _CART_SELECT = "*, cart_items(*, product_variants(*, products(*)))"
+
+    async def get_by_user_id(self, user_id: UUID) -> CartRecord | None:
+        resp = (
+            await self.client.table("carts")
+            .select(self._CART_SELECT)
+            .eq("user_id", str(user_id))
+            .limit(1)
+            .execute()
         )
+        return CartRecord.from_row(resp.data[0]) if resp.data else None
 
-    async def get_by_user_id(self, user_id: UUID) -> Cart | None:
-        result = await self.db.execute(
-            select(Cart).options(*self._cart_options()).where(Cart.user_id == user_id)
+    async def get_or_create(self, user_id: UUID) -> CartRecord:
+        existing = await self.get_by_user_id(user_id)
+        if existing is not None:
+            return existing
+        resp = (
+            await self.client.table("carts")
+            .insert({"user_id": str(user_id)})
+            .execute()
         )
-        return result.scalar_one_or_none()
-
-    async def get_or_create(self, user_id: UUID) -> Cart:
-        cart = await self.get_by_user_id(user_id)
-        if cart is not None:
-            return cart
-        cart = Cart(user_id=user_id)
-        self.db.add(cart)
-        await self.db.flush()
         loaded = await self.get_by_user_id(user_id)
-        return loaded or cart
+        return loaded or CartRecord.from_row(resp.data[0])
 
-    async def get_item_by_id(self, item_id: int) -> CartItem | None:
-        result = await self.db.execute(
-            select(CartItem)
-            .options(
-                selectinload(CartItem.cart),
-                selectinload(CartItem.variant).selectinload(ProductVariant.product),
-            )
-            .where(CartItem.id == item_id)
+    async def get_item_by_id(self, item_id: int) -> CartItemRecord | None:
+        resp = (
+            await self.client.table("cart_items")
+            .select("*, carts(*), product_variants(*, products(*))")
+            .eq("id", item_id)
+            .limit(1)
+            .execute()
         )
-        return result.scalar_one_or_none()
+        return CartItemRecord.from_row(resp.data[0]) if resp.data else None
 
     async def get_item_by_cart_and_variant(
         self, cart_id: int, variant_id: int
-    ) -> CartItem | None:
-        result = await self.db.execute(
-            select(CartItem).where(
-                CartItem.cart_id == cart_id,
-                CartItem.variant_id == variant_id,
-            )
+    ) -> CartItemRecord | None:
+        resp = (
+            await self.client.table("cart_items")
+            .select("*")
+            .eq("cart_id", cart_id)
+            .eq("variant_id", variant_id)
+            .limit(1)
+            .execute()
         )
-        return result.scalar_one_or_none()
+        return CartItemRecord.from_row(resp.data[0]) if resp.data else None
 
-    async def add_item(self, cart_id: int, variant_id: int, quantity: int) -> CartItem:
-        item = CartItem(cart_id=cart_id, variant_id=variant_id, quantity=quantity)
-        self.db.add(item)
-        await self.db.flush()
-        await self.db.refresh(item)
-        return item
+    async def add_item(self, cart_id: int, variant_id: int, quantity: int) -> CartItemRecord:
+        resp = (
+            await self.client.table("cart_items")
+            .insert({"cart_id": cart_id, "variant_id": variant_id, "quantity": quantity})
+            .execute()
+        )
+        return CartItemRecord.from_row(resp.data[0])
 
-    async def update_item_quantity(self, item: CartItem, quantity: int) -> CartItem:
-        item.quantity = quantity
-        await self.db.flush()
-        await self.db.refresh(item)
-        return item
+    async def update_item_quantity(
+        self, item: CartItemRecord, quantity: int
+    ) -> CartItemRecord:
+        resp = (
+            await self.client.table("cart_items")
+            .update({"quantity": quantity})
+            .eq("id", item.id)
+            .execute()
+        )
+        return CartItemRecord.from_row(resp.data[0])
 
-    async def remove_item(self, item: CartItem) -> None:
-        await self.db.delete(item)
-        await self.db.flush()
+    async def remove_item(self, item: CartItemRecord) -> None:
+        await self.client.table("cart_items").delete().eq("id", item.id).execute()
 
     async def clear_cart(self, cart_id: int) -> None:
-        await self.db.execute(delete(CartItem).where(CartItem.cart_id == cart_id))
-        await self.db.flush()
+        await self.client.table("cart_items").delete().eq("cart_id", cart_id).execute()

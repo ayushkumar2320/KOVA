@@ -1,122 +1,124 @@
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from supabase import AsyncClient
 
-from app.models.order import Order, OrderItem
+from app.database.records import OrderRecord
 
 
 class OrderRepository:
-    def __init__(self, db: AsyncSession) -> None:
-        self.db = db
+    def __init__(self, client: AsyncClient) -> None:
+        self.client = client
 
-    async def create(
-        self,
-        user_id: UUID,
-        total_amount: Decimal,
-        shipping_address: dict,
-        items_data: list[dict],
-        status: str = "pending",
-        payment_status: str = "pending",
-    ) -> Order:
-        order = Order(
-            user_id=user_id,
-            total_amount=total_amount,
-            status=status,
-            payment_status=payment_status,
-            shipping_address=shipping_address,
-        )
-        for item in items_data:
-            order.items.append(OrderItem(**item))
-        self.db.add(order)
-        await self.db.flush()
-        loaded = await self.get_by_id(order.id)
-        return loaded or order
+    _ORDER_SELECT = "*, order_items(*)"
 
-    async def get_by_id(self, order_id: int) -> Order | None:
-        result = await self.db.execute(
-            select(Order)
-            .options(selectinload(Order.items))
-            .where(Order.id == order_id)
+    async def create_from_cart_rpc(
+        self, user_id: UUID, shipping_address: dict[str, Any]
+    ) -> OrderRecord:
+        """Execute atomic PostgreSQL checkout RPC (`create_order_from_cart`)."""
+        resp = await self.client.rpc(
+            "create_order_from_cart",
+            {
+                "p_user_id": str(user_id),
+                "p_shipping_address": shipping_address,
+            },
+        ).execute()
+        return OrderRecord.from_row(resp.data)
+
+    async def cancel_and_restore_stock_rpc(
+        self, order_id: int, actor_user_id: UUID, *, is_admin: bool = False
+    ) -> OrderRecord:
+        """Execute atomic PostgreSQL cancellation & stock restore RPC."""
+        resp = await self.client.rpc(
+            "cancel_order_and_restore_stock",
+            {
+                "p_order_id": order_id,
+                "p_actor_user_id": str(actor_user_id),
+                "p_is_admin": is_admin,
+            },
+        ).execute()
+        return OrderRecord.from_row(resp.data)
+
+    async def admin_dashboard_summary_rpc(
+        self, low_stock_threshold: int = 5
+    ) -> dict[str, Any]:
+        """Single-round-trip admin dashboard summary RPC."""
+        resp = await self.client.rpc(
+            "admin_dashboard_summary",
+            {"p_low_stock_threshold": low_stock_threshold},
+        ).execute()
+        return dict(resp.data or {})
+
+    async def get_by_id(self, order_id: int) -> OrderRecord | None:
+        resp = (
+            await self.client.table("orders")
+            .select(self._ORDER_SELECT)
+            .eq("id", order_id)
+            .limit(1)
+            .execute()
         )
-        return result.scalar_one_or_none()
+        return OrderRecord.from_row(resp.data[0]) if resp.data else None
 
     async def list_by_user(
         self, user_id: UUID, page: int = 1, page_size: int = 20
-    ) -> tuple[list[Order], int]:
-        total = int(
-            (
-                await self.db.execute(
-                    select(func.count(Order.id)).where(Order.user_id == user_id)
-                )
-            ).scalar_one()
+    ) -> tuple[list[OrderRecord], int]:
+        start = (page - 1) * page_size
+        end = start + page_size - 1
+        resp = (
+            await self.client.table("orders")
+            .select(self._ORDER_SELECT, count="exact")
+            .eq("user_id", str(user_id))
+            .order("created_at", desc=True)
+            .order("id", desc=True)
+            .range(start, end)
+            .execute()
         )
-        result = await self.db.execute(
-            select(Order)
-            .options(selectinload(Order.items))
-            .where(Order.user_id == user_id)
-            .order_by(Order.created_at.desc(), Order.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-        return list(result.scalars().unique().all()), total
+        items = [OrderRecord.from_row(r) for r in (resp.data or [])]
+        return items, int(resp.count if resp.count is not None else len(items))
 
     async def list_all(
         self,
         status: str | None = None,
         page: int = 1,
         page_size: int = 20,
-    ) -> tuple[list[Order], int]:
-        stmt = select(Order).options(selectinload(Order.items))
-        count_stmt = select(func.count(Order.id))
+    ) -> tuple[list[OrderRecord], int]:
+        start = (page - 1) * page_size
+        end = start + page_size - 1
+        query = self.client.table("orders").select(self._ORDER_SELECT, count="exact")
         if status:
-            stmt = stmt.where(Order.status == status)
-            count_stmt = count_stmt.where(Order.status == status)
-
-        total = int((await self.db.execute(count_stmt)).scalar_one())
-        result = await self.db.execute(
-            stmt.order_by(Order.created_at.desc(), Order.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
+            query = query.eq("status", status)
+        resp = (
+            await query.order("created_at", desc=True)
+            .order("id", desc=True)
+            .range(start, end)
+            .execute()
         )
-        return list(result.scalars().unique().all()), total
+        items = [OrderRecord.from_row(r) for r in (resp.data or [])]
+        return items, int(resp.count if resp.count is not None else len(items))
 
     async def update_status(
         self,
-        order: Order,
+        order: OrderRecord,
         status: str | None = None,
         payment_status: str | None = None,
-    ) -> Order:
+    ) -> OrderRecord:
+        payload: dict[str, Any] = {}
         if status is not None:
-            order.status = status
+            payload["status"] = status
         if payment_status is not None:
-            order.payment_status = payment_status
-        await self.db.flush()
+            payload["payment_status"] = payment_status
+        if payload:
+            await self.client.table("orders").update(payload).eq("id", order.id).execute()
         loaded = await self.get_by_id(order.id)
         return loaded or order
 
-    async def summary_stats(self) -> dict:
-        total_orders = int(
-            (await self.db.execute(select(func.count(Order.id)))).scalar_one()
-        )
-        pending_orders = int(
-            (
-                await self.db.execute(
-                    select(func.count(Order.id)).where(Order.status == "pending")
-                )
-            ).scalar_one()
-        )
-        revenue = (
-            await self.db.execute(
-                select(func.coalesce(func.sum(Order.total_amount), Decimal("0.00"))).where(
-                    Order.status != "cancelled"
-                )
-            )
-        ).scalar_one()
+    async def summary_stats(self) -> dict[str, Any]:
+        rpc_data = await self.admin_dashboard_summary_rpc()
         return {
-            "total_orders": total_orders,
-            "pending_orders": pending_orders,
-            "total_revenue": Decimal(str(revenue)).quantize(Decimal("0.01")),
+            "total_orders": int(rpc_data.get("total_orders", 0)),
+            "pending_orders": int(rpc_data.get("pending_orders", 0)),
+            "total_revenue": Decimal(str(rpc_data.get("total_revenue", "0.00"))).quantize(
+                Decimal("0.01")
+            ),
         }

@@ -6,33 +6,33 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
-from app.database.session import db_manager, dispose_engine
+from app.database.supabase_client import close_supabase_client, supabase_manager
 from app.routers import admin, auth, cart, categories, health, orders, products, wishlist
 
 logging.basicConfig(
     level=logging.INFO if not settings.DEBUG else logging.DEBUG,
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
 )
-logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
-logging.getLogger("asyncpg").setLevel(logging.WARNING)
-logging.getLogger("urllib3").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+logging.getLogger("hpack").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Manage startup Supabase PostgreSQL check and graceful pool disposal."""
+    """Manage startup Supabase HTTPS client verification and graceful close."""
     logger.info(
         "Starting %s v%s (%s)",
         settings.APP_NAME,
         settings.APP_VERSION,
         settings.ENVIRONMENT,
     )
-    await db_manager.connect()
+    await supabase_manager.connect()
     try:
         yield
     finally:
-        await dispose_engine()
+        await close_supabase_client()
         logger.info("Shutdown complete.")
 
 
@@ -43,7 +43,7 @@ def create_app() -> FastAPI:
         description=(
             "Backend API for the KOVA® minimalist streetwear platform "
             "(T-shirts & Hoodies). Built with FastAPI, Pydantic v2, "
-            "SQLAlchemy 2.0 (asyncpg), and Supabase PostgreSQL."
+            "and Supabase HTTPS/PostgREST."
         ),
         docs_url="/docs",
         redoc_url="/redoc",

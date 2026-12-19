@@ -493,6 +493,79 @@ class MockOrderRepository:
             "total_revenue": revenue.quantize(Decimal("0.01")),
         }
 
+    async def create_from_cart_rpc(self, user_id: UUID, shipping_address: dict):
+        """Atomic simulation of PostgreSQL RPC `create_order_from_cart`."""
+        cart = next((c for c in self.store.carts.values() if c.user_id == user_id), None)
+        cart_items = [ci for ci in self.store.cart_items.values() if cart and ci.cart_id == cart.id]
+        if not cart or not cart_items:
+            raise Exception("CART_EMPTY")
+
+        # Validate all items & snapshot stock BEFORE mutating (atomic rollback semantics)
+        resolved = []
+        total = Decimal("0.00")
+        for ci in cart_items:
+            variant = self.store.variants.get(ci.variant_id)
+            product = self.store.products.get(variant.product_id) if variant else None
+            if not variant or not product or not product.is_active:
+                raise Exception("PRODUCT_UNAVAILABLE")
+            if (variant.stock or 0) < ci.quantity:
+                raise Exception(f"INSUFFICIENT_STOCK: {product.name}")
+            unit = product.discount_price if product.discount_price is not None else product.price
+            total += unit * ci.quantity
+            resolved.append((ci, variant, product, unit))
+
+        # Apply deductions & create order atomically
+        items_data = []
+        for ci, variant, product, unit in resolved:
+            variant.stock -= ci.quantity
+            items_data.append(
+                {
+                    "product_id": product.id,
+                    "variant_id": variant.id,
+                    "quantity": ci.quantity,
+                    "price": unit.quantize(Decimal("0.01")),
+                }
+            )
+
+        order = await self.create(
+            user_id=user_id,
+            total_amount=total.quantize(Decimal("0.01")),
+            shipping_address=shipping_address,
+            items_data=items_data,
+        )
+        for ci, _, _, _ in resolved:
+            self.store.cart_items.pop(ci.id, None)
+        return order
+
+    async def cancel_and_restore_stock_rpc(
+        self, order_id: int, actor_user_id: UUID, *, is_admin: bool = False
+    ):
+        """Atomic simulation of PostgreSQL RPC `cancel_order_and_restore_stock`."""
+        order = self.store.orders.get(order_id)
+        if not order or (not is_admin and order.user_id != actor_user_id):
+            raise Exception("ORDER_NOT_FOUND")
+        if order.status not in ("pending", "confirmed"):
+            raise Exception(f"INVALID_TRANSITION: {order.status}")
+        for item in order.items:
+            if item.variant_id is not None and item.variant_id in self.store.variants:
+                self.store.variants[item.variant_id].stock += item.quantity
+        order.status = "cancelled"
+        return order
+
+    async def admin_dashboard_summary_rpc(self, low_stock_threshold: int = 5):
+        stats = await self.summary_stats()
+        return {
+            "total_products": len(self.store.products),
+            "active_products": sum(1 for p in self.store.products.values() if p.is_active),
+            "low_stock_variants": sum(
+                1 for v in self.store.variants.values() if (v.stock or 0) <= low_stock_threshold
+            ),
+            "total_orders": stats["total_orders"],
+            "pending_orders": stats["pending_orders"],
+            "total_revenue": str(stats["total_revenue"]),
+            "total_users": len(self.store.profiles),
+        }
+
 
 class MockProfileRepository:
     def __init__(self, store: FakeStore) -> None:

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -15,6 +16,21 @@ class AdminService:
         self.db = db
 
     async def get_dashboard_summary(self) -> DashboardSummary:
+        if hasattr(self.order_repo, "admin_dashboard_summary_rpc"):
+            rpc_data = await self.order_repo.admin_dashboard_summary_rpc()
+            if rpc_data:
+                return DashboardSummary(
+                    total_products=int(rpc_data.get("total_products", 0)),
+                    active_products=int(rpc_data.get("active_products", 0)),
+                    low_stock_variants=int(rpc_data.get("low_stock_variants", 0)),
+                    total_orders=int(rpc_data.get("total_orders", 0)),
+                    pending_orders=int(rpc_data.get("pending_orders", 0)),
+                    total_revenue=Decimal(
+                        str(rpc_data.get("total_revenue", "0.00"))
+                    ).quantize(Decimal("0.01")),
+                    total_users=int(rpc_data.get("total_users", 0)),
+                )
+
         prod_stats = await self.product_repo.count_summary()
         order_stats = await self.order_repo.summary_stats()
         total_users = await self.profile_repo.count_all()
