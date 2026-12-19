@@ -6,8 +6,8 @@ from pydantic import BaseModel, Field
 
 class DatabaseStatus(BaseModel):
     connected: bool
-    database: str
-    collections: List[str] = Field(default_factory=list)
+    engine: str = "postgresql"
+    tables: List[str] = Field(default_factory=list)
     error: Optional[str] = None
 
 

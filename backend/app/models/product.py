@@ -1,48 +1,105 @@
-from datetime import datetime, timezone
-from typing import Any, Literal
+from datetime import datetime
+from decimal import Decimal
+from typing import TYPE_CHECKING
 
-ProductCategory = Literal["Tees", "Hoodies"]
-ProductSize = Literal["XS", "S", "M", "L", "XL", "XXL"]
-FitType = Literal[
-    "Boxy Oversized",
-    "Relaxed Oversized",
-    "Boxy Cropped Oversized",
-    "Tailored Regular",
-    "Relaxed Regular",
-]
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database.base import Base
+
+if TYPE_CHECKING:
+    from app.models.cart import CartItem
+    from app.models.category import Category
+    from app.models.order import OrderItem
+    from app.models.review import Review
+    from app.models.wishlist import Wishlist
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+class Product(Base):
+    """Maps existing Supabase `public.products` table."""
+
+    __tablename__ = "products"
+    __table_args__ = (
+        CheckConstraint("price >= 0", name="products_price_check"),
+        Index("idx_products_category", "category_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    category_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("categories.id"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    slug: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    discount_price: Mapped[Decimal | None] = mapped_column(
+        Numeric(10, 2), nullable=True
+    )
+    fabric: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    fit: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    images: Mapped[list[str] | None] = mapped_column(
+        ARRAY(Text), server_default=text("'{}'::text[]"), nullable=True
+    )
+    is_active: Mapped[bool | None] = mapped_column(
+        Boolean, server_default=text("true"), nullable=True
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=True
+    )
+
+    category: Mapped["Category | None"] = relationship(back_populates="products")
+    variants: Mapped[list["ProductVariant"]] = relationship(
+        back_populates="product", cascade="all, delete-orphan"
+    )
+    wishlists: Mapped[list["Wishlist"]] = relationship(
+        back_populates="product", cascade="all, delete-orphan"
+    )
+    reviews: Mapped[list["Review"]] = relationship(
+        back_populates="product", cascade="all, delete-orphan"
+    )
+    order_items: Mapped[list["OrderItem"]] = relationship(back_populates="product")
 
 
-def build_product_document(data: dict[str, Any]) -> dict[str, Any]:
-    """Build a normalized MongoDB document for the `products` collection.
+class ProductVariant(Base):
+    """Maps existing Supabase `public.product_variants` table (stock per color/size)."""
 
-    Stock is stored per color+size combination inside `variants` so inventory
-    updates can target exact SKUs atomically.
-    """
-    now = utc_now()
-    variants: list[dict[str, Any]] = data.get("variants", [])
-    total_stock = sum(int(v.get("stock", 0)) for v in variants)
+    __tablename__ = "product_variants"
+    __table_args__ = (
+        UniqueConstraint(
+            "product_id",
+            "color",
+            "size",
+            name="product_variants_product_id_color_size_key",
+        ),
+        CheckConstraint("stock >= 0", name="product_variants_stock_check"),
+        Index("idx_variants_product", "product_id"),
+    )
 
-    return {
-        "name": data["name"],
-        "slug": data["slug"],
-        "description": data["description"],
-        "category": data["category"],  # "Tees" | "Hoodies"
-        "subcategory": data.get("subcategory"),
-        "price": float(data["price"]),
-        "discount": float(data.get("discount", 0.0)),  # percentage 0-100
-        "images": list(data.get("images", [])),
-        "available_colors": list(data.get("available_colors", [])),
-        "available_sizes": list(data.get("available_sizes", [])),
-        "variants": variants,  # [{"color": "Obsidian", "size": "L", "stock": 12, "sku": "..."}]
-        "total_stock": total_stock,
-        "fabric": data["fabric"],
-        "gsm": data.get("gsm"),
-        "fit_type": data["fit_type"],
-        "is_active": bool(data.get("is_active", True)),
-        "created_at": now,
-        "updated_at": now,
-    }
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    product_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("products.id", ondelete="CASCADE"), nullable=False
+    )
+    color: Mapped[str] = mapped_column(String(50), nullable=False)
+    size: Mapped[str] = mapped_column(String(10), nullable=False)
+    stock: Mapped[int | None] = mapped_column(
+        Integer, server_default="0", nullable=True
+    )
+
+    product: Mapped["Product"] = relationship(back_populates="variants")
+    cart_items: Mapped[list["CartItem"]] = relationship(back_populates="variant")
+    order_items: Mapped[list["OrderItem"]] = relationship(back_populates="variant")

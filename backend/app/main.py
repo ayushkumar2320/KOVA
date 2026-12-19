@@ -6,28 +6,33 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
-from app.database.connection import db_manager
+from app.database.session import db_manager, dispose_engine
 from app.routers import health
 
 logging.basicConfig(
     level=logging.INFO if not settings.DEBUG else logging.DEBUG,
     format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
 )
-# Reduce noisy driver heartbeat/topology logs
-logging.getLogger("pymongo").setLevel(logging.WARNING)
+logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+logging.getLogger("asyncpg").setLevel(logging.WARNING)
 logging.getLogger("urllib3").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Manage startup MongoDB Atlas connection and graceful shutdown."""
-    logger.info("Starting %s v%s (%s)", settings.APP_NAME, settings.APP_VERSION, settings.ENVIRONMENT)
+    """Manage startup Supabase PostgreSQL check and graceful pool disposal."""
+    logger.info(
+        "Starting %s v%s (%s)",
+        settings.APP_NAME,
+        settings.APP_VERSION,
+        settings.ENVIRONMENT,
+    )
     await db_manager.connect()
     try:
         yield
     finally:
-        await db_manager.close()
+        await dispose_engine()
         logger.info("Shutdown complete.")
 
 
@@ -37,8 +42,8 @@ def create_app() -> FastAPI:
         version=settings.APP_VERSION,
         description=(
             "Backend API for the KOVA® minimalist streetwear platform "
-            "(T-shirts & Hoodies). Built with FastAPI, Pydantic v2, and "
-            "asynchronous PyMongo on MongoDB Atlas."
+            "(T-shirts & Hoodies). Built with FastAPI, Pydantic v2, "
+            "SQLAlchemy 2.0 (asyncpg), and Supabase PostgreSQL."
         ),
         docs_url="/docs",
         redoc_url="/redoc",

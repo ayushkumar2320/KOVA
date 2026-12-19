@@ -1,13 +1,21 @@
-from app.database.connection import (
-    INITIAL_COLLECTIONS,
-    MongoDatabaseManager,
+from app.database.base import Base
+from app.database.session import (
+    EXPECTED_TABLES,
+    DatabaseManager,
+    check_db_connection,
     db_manager,
-    get_database,
+    dispose_engine,
+    get_db,
+    sanitize_db_error,
 )
 
 __all__ = [
-    "INITIAL_COLLECTIONS",
-    "MongoDatabaseManager",
+    "Base",
+    "EXPECTED_TABLES",
+    "DatabaseManager",
+    "check_db_connection",
     "db_manager",
-    "get_database",
+    "dispose_engine",
+    "get_db",
+    "sanitize_db_error",
 ]
