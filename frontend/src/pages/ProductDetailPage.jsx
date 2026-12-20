@@ -12,12 +12,21 @@ import {
   RefreshCcw,
   Ruler,
   ShieldCheck,
-  Star,
   Truck,
 } from 'lucide-react';
-import { PRODUCTS, SIZES, formatPrice } from '../data/products';
-import { addToCart } from '../store/cartSlice';
-import { selectWishlistIds, toggleWishlist } from '../store/wishlistSlice';
+import {
+  clearCurrentProduct,
+  fetchFeaturedProducts,
+  fetchProductBySlug,
+  selectCurrentProduct,
+  selectDetailError,
+  selectDetailLoading,
+  selectDetailNotFound,
+  selectHomeProducts,
+} from '../store/productSlice';
+import { findVariant, formatPrice, SIZES } from '../utils/productAdapter';
+import { addCartItem } from '../store/cartSlice';
+import { selectWishlistIds, toggleWishlistItem } from '../store/wishlistSlice';
 import { showToast } from '../store/uiSlice';
 import ProductCard from '../components/ProductCard';
 import QuantityStepper from '../components/QuantityStepper';
@@ -29,7 +38,11 @@ export default function ProductDetailPage() {
   const dispatch = useDispatch();
   const wishlistIds = useSelector(selectWishlistIds);
 
-  const product = PRODUCTS.find((p) => p.slug === slug);
+  const product = useSelector(selectCurrentProduct);
+  const detailLoading = useSelector(selectDetailLoading);
+  const detailError = useSelector(selectDetailError);
+  const detailNotFound = useSelector(selectDetailNotFound);
+  const homeProducts = useSelector(selectHomeProducts);
 
   const [selectedColorIdx, setSelectedColorIdx] = useState(0);
   const [selectedSize, setSelectedSize] = useState('L');
@@ -40,16 +53,82 @@ export default function ProductDetailPage() {
   const [openAccordion, setOpenAccordion] = useState('details');
 
   useEffect(() => {
+    if (slug) {
+      dispatch(fetchProductBySlug(slug));
+    }
+    return () => {
+      dispatch(clearCurrentProduct());
+    };
+  }, [dispatch, slug]);
+
+  useEffect(() => {
+    if (homeProducts.length === 0) {
+      dispatch(fetchFeaturedProducts());
+    }
+  }, [dispatch, homeProducts.length]);
+
+  useEffect(() => {
     if (product) {
+      const initialColor = product.colors?.[0];
+      const preferredSize =
+        SIZES.find((s) => {
+          const v = findVariant(product, initialColor?.name, s);
+          return v && v.stock > 0;
+        }) ||
+        (product.sizes?.includes('L') ? 'L' : product.sizes?.[0] || 'L');
+
       setSelectedColorIdx(0);
-      setSelectedSize(product.sizes.includes('L') ? 'L' : product.sizes[0]);
+      setSelectedSize(preferredSize);
       setQuantity(1);
-      setActiveImage(product.colors[0]?.image || product.image);
+      setActiveImage(initialColor?.image || product.image || '');
       setOpenAccordion('details');
     }
-  }, [product]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product?.id]);
 
-  if (!product) {
+  if (detailLoading) {
+    return (
+      <div className="min-h-screen bg-[#F5F4F0] pb-24 pt-24 sm:pt-32">
+        <div className="container-editorial">
+          <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-14">
+            <div className="aspect-[4/5] animate-pulse rounded-[22px] bg-[#EAE8E2] lg:col-span-7" />
+            <div className="space-y-4 lg:col-span-5">
+              <div className="h-4 w-1/4 animate-pulse rounded bg-[#EAE8E2]" />
+              <div className="h-10 w-3/4 animate-pulse rounded bg-[#EAE8E2]" />
+              <div className="h-6 w-1/3 animate-pulse rounded bg-[#EAE8E2]" />
+              <div className="h-24 w-full animate-pulse rounded bg-[#EAE8E2]" />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (detailError && !detailNotFound) {
+    return (
+      <div className="container-editorial flex min-h-[75vh] flex-col items-center justify-center pt-24 text-center">
+        <p className="label-eyebrow">Error</p>
+        <h1 className="mt-2 text-2xl font-extrabold tracking-[-0.03em]">
+          Could not load product details.
+        </h1>
+        <p className="mt-2 text-sm text-[#777777]">{detailError}</p>
+        <div className="mt-6 flex gap-3">
+          <button
+            type="button"
+            onClick={() => dispatch(fetchProductBySlug(slug))}
+            className="btn-primary"
+          >
+            Retry
+          </button>
+          <Link to="/shop" className="btn-secondary">
+            Back to Shop
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (detailNotFound || !product) {
     return (
       <div className="container-editorial flex min-h-[75vh] flex-col items-center justify-center pt-24 text-center">
         <p className="label-eyebrow">404</p>
@@ -63,55 +142,119 @@ export default function ProductDetailPage() {
     );
   }
 
-  const activeColor = product.colors[selectedColorIdx] || product.colors[0];
+  const colors = product.colors || [];
+  const activeColor = colors[selectedColorIdx] ||
+    colors[0] || { name: 'Default', hex: '#111111', image: product.image };
+  const selectedVariant = findVariant(product, activeColor?.name, selectedSize);
+  const variantStock = selectedVariant ? selectedVariant.stock : 0;
+  const isOutOfStock = variantStock <= 0;
+
   const isWishlisted = wishlistIds.includes(product.id);
-  const related = PRODUCTS.filter(
-    (p) => p.id !== product.id && p.department === product.department
-  ).slice(0, 4);
+  const related = homeProducts
+    .filter((p) => p.id !== product.id && p.department === product.department)
+    .slice(0, 4);
 
   const handleSelectColor = (idx) => {
     setSelectedColorIdx(idx);
-    if (product.colors[idx]?.image) {
-      setActiveImage(product.colors[idx].image);
+    const nextColor = colors[idx];
+    if (nextColor?.image) {
+      setActiveImage(nextColor.image);
+    }
+    const currentVariant = findVariant(product, nextColor?.name, selectedSize);
+    if (!currentVariant || currentVariant.stock <= 0) {
+      const nextAvailableSize = SIZES.find((s) => {
+        const v = findVariant(product, nextColor?.name, s);
+        return v && v.stock > 0;
+      });
+      if (nextAvailableSize) {
+        setSelectedSize(nextAvailableSize);
+      }
+    }
+    setQuantity(1);
+  };
+
+  const handleSelectSize = (size) => {
+    setSelectedSize(size);
+    const v = findVariant(product, activeColor?.name, size);
+    const maxAllowed = Math.min(10, Math.max(1, v?.stock ?? 1));
+    setQuantity((q) => Math.min(q, maxAllowed));
+  };
+
+  const handleAddToCart = async () => {
+    if (!activeColor || !selectedSize || !selectedVariant) {
+      dispatch(showToast({ message: 'Please select a valid color and size' }));
+      return;
+    }
+    if (isOutOfStock) {
+      dispatch(showToast({ message: 'Selected variant is out of stock' }));
+      return;
+    }
+    try {
+      await dispatch(
+        addCartItem({
+          product,
+          color: activeColor,
+          size: selectedSize,
+          variantId: selectedVariant.id,
+          availableStock: variantStock,
+          quantity,
+        })
+      ).unwrap();
+      setAddedFeedback(true);
+      dispatch(
+        showToast({
+          message: `Added ${quantity}× ${product.name} (${selectedSize}) to bag`,
+        })
+      );
+      setTimeout(() => setAddedFeedback(false), 1800);
+    } catch (errMessage) {
+      dispatch(
+        showToast({
+          message:
+            typeof errMessage === 'string'
+              ? errMessage
+              : 'Could not add item to bag',
+        })
+      );
     }
   };
 
-  const handleAddToCart = () => {
-    dispatch(
-      addToCart({
-        product,
-        color: activeColor,
-        size: selectedSize,
-        quantity,
-      })
-    );
-    setAddedFeedback(true);
-    dispatch(
-      showToast({
-        message: `Added ${quantity}× ${product.name} (${selectedSize}) to bag`,
-      })
-    );
-    setTimeout(() => setAddedFeedback(false), 1800);
-  };
-
-  const handleBuyNow = () => {
-    dispatch(
-      addToCart({
-        product,
-        color: activeColor,
-        size: selectedSize,
-        quantity,
-      })
-    );
-    navigate('/checkout');
+  const handleBuyNow = async () => {
+    if (!activeColor || !selectedSize || !selectedVariant || isOutOfStock) {
+      dispatch(showToast({ message: 'Please select an in-stock variant' }));
+      return;
+    }
+    try {
+      await dispatch(
+        addCartItem({
+          product,
+          color: activeColor,
+          size: selectedSize,
+          variantId: selectedVariant.id,
+          availableStock: variantStock,
+          quantity,
+        })
+      ).unwrap();
+      navigate('/checkout');
+    } catch (errMessage) {
+      dispatch(
+        showToast({
+          message:
+            typeof errMessage === 'string'
+              ? errMessage
+              : 'Could not add item to bag',
+        })
+      );
+    }
   };
 
   const galleryImages = Array.from(
-    new Set([activeColor?.image || product.image, ...product.gallery])
+    new Set([activeColor?.image || product.image, ...(product.gallery || [])].filter(Boolean))
   );
 
   const currentImgIdx = Math.max(0, galleryImages.indexOf(activeImage));
   const stepGallery = (dir) => {
+    if (galleryImages.length === 0) return;
     const next = (currentImgIdx + dir + galleryImages.length) % galleryImages.length;
     setActiveImage(galleryImages[next]);
   };
@@ -122,17 +265,25 @@ export default function ProductDetailPage() {
       title: 'Product Information & Care',
       content: (
         <>
-          <p className="text-xs font-medium text-[#777777]">
-            {product.gsm} · {product.composition} · Fit: {product.fit}
-          </p>
-          <ul className="mt-3.5 space-y-2 text-sm text-[#444444]">
-            {product.details.map((detail) => (
-              <li key={detail} className="flex items-start gap-2.5">
-                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#111111]" />
-                {detail}
-              </li>
-            ))}
-          </ul>
+          <div className="space-y-1.5 text-sm text-[#444444]">
+            {product.fabric && (
+              <p>
+                <span className="font-semibold text-[#111111]">Fabric:</span>{' '}
+                {product.fabric}
+              </p>
+            )}
+            {product.fit && (
+              <p>
+                <span className="font-semibold text-[#111111]">Fit:</span>{' '}
+                {product.fit}
+              </p>
+            )}
+            {!product.fabric && !product.fit && (
+              <p className="text-xs font-medium text-[#777777]">
+                Crafted for daily rotation in small studio batches.
+              </p>
+            )}
+          </div>
           <p className="mt-4 border-t border-[#E5E5E5] pt-3 text-xs text-[#777777]">
             Care: Machine wash cold inside out with similar colors. Do not
             bleach. Lay flat to dry to preserve fabric density and fit.
@@ -245,13 +396,11 @@ export default function ProductDetailPage() {
             <div className="lg:sticky lg:top-28">
               <div className="flex items-center justify-between gap-4">
                 <span className="label-eyebrow">{product.category}</span>
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111111]">
-                  <Star size={13} fill="currentColor" />
-                  <span>{product.rating.toFixed(1)}</span>
-                  <span className="font-normal text-[#777777]">
-                    ({product.reviewCount})
+                {selectedVariant && (
+                  <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#777777]">
+                    Variant #{selectedVariant.id}
                   </span>
-                </div>
+                )}
               </div>
 
               <h1 className="mt-2.5 text-3xl font-extrabold tracking-[-0.035em] text-[#111111] sm:text-4xl">
@@ -267,8 +416,16 @@ export default function ProductDetailPage() {
                     {formatPrice(product.compareAtPrice)}
                   </span>
                 )}
-                <span className="ml-auto text-xs font-semibold uppercase tracking-[0.12em] text-emerald-700">
-                  {product.stock > 10 ? 'In Stock' : `Only ${product.stock} left`}
+                <span
+                  className={`ml-auto text-xs font-semibold uppercase tracking-[0.12em] ${
+                    isOutOfStock ? 'text-red-600' : 'text-emerald-700'
+                  }`}
+                >
+                  {isOutOfStock
+                    ? 'Out of Stock'
+                    : variantStock > 10
+                    ? `In Stock (${variantStock})`
+                    : `Only ${variantStock} left`}
                 </span>
               </div>
 
@@ -287,7 +444,7 @@ export default function ProductDetailPage() {
                   </span>
                 </div>
                 <div className="mt-3 flex items-center gap-3">
-                  {product.colors.map((color, idx) => (
+                  {colors.map((color, idx) => (
                     <button
                       key={color.name}
                       type="button"
@@ -325,14 +482,21 @@ export default function ProductDetailPage() {
                 </div>
                 <div className="mt-3 grid grid-cols-6 gap-2">
                   {SIZES.map((size) => {
-                    const available = product.sizes.includes(size);
+                    const variantForSize = findVariant(
+                      product,
+                      activeColor?.name,
+                      size
+                    );
+                    const available = Boolean(
+                      variantForSize && variantForSize.stock > 0
+                    );
                     const active = selectedSize === size;
                     return (
                       <button
                         key={size}
                         type="button"
                         disabled={!available}
-                        onClick={() => setSelectedSize(size)}
+                        onClick={() => handleSelectSize(size)}
                         className={`rounded-xl border py-3 text-xs font-bold transition-all ${
                           active
                             ? 'border-[#111111] bg-[#111111] text-[#F5F4F0]'
@@ -356,7 +520,7 @@ export default function ProductDetailPage() {
                 <QuantityStepper
                   value={quantity}
                   onChange={setQuantity}
-                  max={Math.min(10, product.stock)}
+                  max={Math.min(10, Math.max(1, variantStock))}
                 />
               </div>
 
@@ -365,10 +529,13 @@ export default function ProductDetailPage() {
                 <div className="flex gap-3">
                   <button
                     type="button"
+                    disabled={isOutOfStock}
                     onClick={handleAddToCart}
-                    className="btn-primary flex-1 py-4"
+                    className="btn-primary flex-1 py-4 disabled:cursor-not-allowed disabled:opacity-45"
                   >
-                    {addedFeedback ? (
+                    {isOutOfStock ? (
+                      'Out of Stock'
+                    ) : addedFeedback ? (
                       <>
                         <Check size={16} />
                         Added to Bag
@@ -379,15 +546,28 @@ export default function ProductDetailPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      dispatch(toggleWishlist(product.id));
-                      dispatch(
-                        showToast({
-                          message: isWishlisted
-                            ? 'Removed from wishlist'
-                            : 'Saved to wishlist',
-                        })
-                      );
+                    onClick={async () => {
+                      try {
+                        const result = await dispatch(
+                          toggleWishlistItem(product.id)
+                        ).unwrap();
+                        dispatch(
+                          showToast({
+                            message: result.inWishlist
+                              ? 'Saved to wishlist'
+                              : 'Removed from wishlist',
+                          })
+                        );
+                      } catch (errMessage) {
+                        dispatch(
+                          showToast({
+                            message:
+                              typeof errMessage === 'string'
+                                ? errMessage
+                                : 'Could not update wishlist',
+                          })
+                        );
+                      }
                     }}
                     aria-label="Toggle wishlist"
                     className={`flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full border transition-colors ${
@@ -404,8 +584,9 @@ export default function ProductDetailPage() {
                 </div>
                 <button
                   type="button"
+                  disabled={isOutOfStock}
                   onClick={handleBuyNow}
-                  className="btn-secondary w-full py-4"
+                  className="btn-secondary w-full py-4 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Buy Now
                 </button>

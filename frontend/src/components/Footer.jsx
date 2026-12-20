@@ -141,6 +141,22 @@ export default function Footer() {
                     Shopping Bag
                   </Link>
                 </li>
+                <li>
+                  <Link
+                    to="/login?role=seller"
+                    className="transition-colors hover:text-white"
+                  >
+                    Seller Login
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    to="/admin/login"
+                    className="transition-colors hover:text-white"
+                  >
+                    Admin Login
+                  </Link>
+                </li>
               </ul>
             </div>
 

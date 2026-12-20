@@ -1,31 +1,81 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useDispatch, useSelector } from 'react-redux';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Search, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, SlidersHorizontal, X } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
 import {
+  fetchCatalogProducts,
+  fetchCategories,
+  selectCatalogError,
+  selectCatalogItems,
+  selectCatalogLoading,
+  selectCatalogTotal,
+  selectCatalogTotalPages,
+  selectCategories,
+} from '../store/productSlice';
+import {
+  deriveDepartment,
+  getColorHex,
   PRICE_RANGES,
-  PRODUCTS,
   SIZES,
-  SUBCATEGORIES,
-} from '../data/products';
+} from '../utils/productAdapter';
+
+const FALLBACK_COLORS = ['Obsidian', 'Bone', 'Charcoal', 'Sage', 'Graphite', 'Mocha'];
+
+const SORT_MAP = {
+  newest: 'newest',
+  'price-asc': 'price_asc',
+  'price-desc': 'price_desc',
+  'name-asc': 'name_asc',
+};
 
 export default function CatalogPage({ department = 'all' }) {
+  const dispatch = useDispatch();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialSort = searchParams.get('sort') === 'new' ? 'new' : 'featured';
+  const initialSort = searchParams.get('sort') === 'new' ? 'newest' : 'newest';
   const urlQuery = searchParams.get('q') || '';
 
-  const [selectedCategory, setSelectedCategory] = useState('All');
+  const categories = useSelector(selectCategories);
+  const catalogItems = useSelector(selectCatalogItems);
+  const catalogTotal = useSelector(selectCatalogTotal);
+  const catalogTotalPages = useSelector(selectCatalogTotalPages);
+  const catalogLoading = useSelector(selectCatalogLoading);
+  const catalogError = useSelector(selectCatalogError);
+
+  const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedSize, setSelectedSize] = useState(null);
   const [selectedColor, setSelectedColor] = useState(null);
   const [selectedPrice, setSelectedPrice] = useState('all');
   const [searchQuery, setSearchQuery] = useState(urlQuery);
+  const [debouncedSearch, setDebouncedSearch] = useState(urlQuery.trim());
   const [sortBy, setSortBy] = useState(initialSort);
+  const [page, setPage] = useState(1);
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   useEffect(() => {
     setSearchQuery(urlQuery);
+    setDebouncedSearch(urlQuery.trim());
+    setPage(1);
   }, [urlQuery]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (categories.length === 0) {
+      dispatch(fetchCategories());
+    }
+  }, [dispatch, categories.length]);
+
+  useEffect(() => {
+    setSelectedCategory('all');
+    setPage(1);
+  }, [department]);
 
   const meta = {
     all: {
@@ -48,46 +98,96 @@ export default function CatalogPage({ department = 'all' }) {
     },
   }[department];
 
-  const scopedProducts = useMemo(() => {
-    if (department === 'all') return PRODUCTS;
-    return PRODUCTS.filter((p) => p.department === department);
-  }, [department]);
-
   const availableCategories = useMemo(() => {
-    if (department === 'tees') {
-      return ['All', 'Oversized Tees', 'Regular Fit Tees', 'Graphic Tees'];
-    }
-    if (department === 'hoodies') {
-      return ['All', 'Oversized Hoodies', 'Printed Hoodies', 'Basic Hoodies'];
-    }
-    return ['All', ...SUBCATEGORIES];
-  }, [department]);
+    const scoped =
+      department === 'all'
+        ? categories
+        : categories.filter((cat) => deriveDepartment(cat) === department);
+    return [{ slug: 'all', name: 'All' }, ...scoped];
+  }, [categories, department]);
+
+  const isDepartmentScopedAll =
+    department !== 'all' && selectedCategory === 'all';
+
+  const loadProducts = useCallback(() => {
+    const range = PRICE_RANGES.find((r) => r.id === selectedPrice);
+    const params = {
+      category: selectedCategory !== 'all' ? selectedCategory : undefined,
+      search: debouncedSearch || undefined,
+      size: selectedSize || undefined,
+      color: selectedColor || undefined,
+      min_price:
+        range && range.id !== 'all' && range.min !== null ? range.min : undefined,
+      max_price:
+        range && range.id !== 'all' && range.max !== null ? range.max : undefined,
+      sort: SORT_MAP[sortBy] || 'newest',
+      page: isDepartmentScopedAll ? 1 : page,
+      page_size: isDepartmentScopedAll ? 50 : 12,
+    };
+    dispatch(fetchCatalogProducts(params));
+  }, [
+    dispatch,
+    selectedCategory,
+    debouncedSearch,
+    selectedSize,
+    selectedColor,
+    selectedPrice,
+    sortBy,
+    isDepartmentScopedAll,
+    page,
+  ]);
+
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
+
+  const displayedProducts = useMemo(() => {
+    if (!isDepartmentScopedAll) return catalogItems;
+    return catalogItems.filter((p) => p.department === department);
+  }, [catalogItems, isDepartmentScopedAll, department]);
+
+  const totalCount = isDepartmentScopedAll
+    ? displayedProducts.length
+    : catalogTotal;
+  const totalPages = isDepartmentScopedAll ? 1 : Math.max(1, catalogTotalPages);
 
   const availableColors = useMemo(() => {
     const map = new Map();
-    scopedProducts.forEach((product) => {
-      product.colors.forEach((color) => {
+    displayedProducts.forEach((product) => {
+      (product.colors || []).forEach((color) => {
         if (!map.has(color.name)) {
           map.set(color.name, color);
         }
       });
     });
+    if (map.size === 0) {
+      FALLBACK_COLORS.forEach((name) => {
+        map.set(name, { name, hex: getColorHex(name) });
+      });
+    } else if (selectedColor && !map.has(selectedColor)) {
+      map.set(selectedColor, {
+        name: selectedColor,
+        hex: getColorHex(selectedColor),
+      });
+    }
     return Array.from(map.values());
-  }, [scopedProducts]);
+  }, [displayedProducts, selectedColor]);
 
   const activeFilterCount =
-    (selectedCategory !== 'All' ? 1 : 0) +
+    (selectedCategory !== 'all' ? 1 : 0) +
     (selectedSize ? 1 : 0) +
     (selectedColor ? 1 : 0) +
     (selectedPrice !== 'all' ? 1 : 0) +
     (searchQuery.trim() ? 1 : 0);
 
   const clearAllFilters = () => {
-    setSelectedCategory('All');
+    setSelectedCategory('all');
     setSelectedSize(null);
     setSelectedColor(null);
     setSelectedPrice('all');
     setSearchQuery('');
+    setDebouncedSearch('');
+    setPage(1);
     if (searchParams.has('q')) {
       const next = new URLSearchParams(searchParams);
       next.delete('q');
@@ -97,6 +197,7 @@ export default function CatalogPage({ department = 'all' }) {
 
   const handleSearchChange = (value) => {
     setSearchQuery(value);
+    setPage(1);
     const next = new URLSearchParams(searchParams);
     if (value.trim()) {
       next.set('q', value);
@@ -105,56 +206,6 @@ export default function CatalogPage({ department = 'all' }) {
     }
     setSearchParams(next, { replace: true });
   };
-
-  const filteredProducts = useMemo(() => {
-    let list = [...scopedProducts];
-
-    const q = searchQuery.trim().toLowerCase();
-    if (q) {
-      list = list.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q) ||
-          p.department.toLowerCase().includes(q) ||
-          p.colors.some((c) => c.name.toLowerCase().includes(q))
-      );
-    }
-
-    if (selectedCategory !== 'All') {
-      list = list.filter((p) => p.category === selectedCategory);
-    }
-
-    if (selectedSize) {
-      list = list.filter((p) => p.sizes.includes(selectedSize));
-    }
-
-    if (selectedColor) {
-      list = list.filter((p) =>
-        p.colors.some((c) => c.name === selectedColor)
-      );
-    }
-
-    const range = PRICE_RANGES.find((r) => r.id === selectedPrice);
-    if (range && range.id !== 'all') {
-      list = list.filter((p) => p.price >= range.min && p.price <= range.max);
-    }
-
-    if (sortBy === 'price-asc') list.sort((a, b) => a.price - b.price);
-    if (sortBy === 'price-desc') list.sort((a, b) => b.price - a.price);
-    if (sortBy === 'new') {
-      list.sort((a, b) => Number(b.isNewArrival) - Number(a.isNewArrival));
-    }
-
-    return list;
-  }, [
-    scopedProducts,
-    searchQuery,
-    selectedCategory,
-    selectedSize,
-    selectedColor,
-    selectedPrice,
-    sortBy,
-  ]);
 
   return (
     <div className="min-h-screen bg-[#F5F4F0] pb-24 pt-28 sm:pt-36">
@@ -202,19 +253,22 @@ export default function CatalogPage({ department = 'all' }) {
         <div className="flex flex-col justify-between gap-4 py-7 lg:flex-row lg:items-center">
           <div className="flex flex-wrap items-center gap-2">
             {availableCategories.map((cat) => {
-              const active = selectedCategory === cat;
+              const active = selectedCategory === cat.slug;
               return (
                 <button
-                  key={cat}
+                  key={cat.slug}
                   type="button"
-                  onClick={() => setSelectedCategory(cat)}
+                  onClick={() => {
+                    setSelectedCategory(cat.slug);
+                    setPage(1);
+                  }}
                   className={`rounded-full border px-4 py-2 text-xs font-semibold tracking-[0.06em] transition-all duration-200 ${
                     active
                       ? 'border-[#111111] bg-[#111111] text-[#F5F4F0]'
                       : 'border-[#E5E5E5] bg-white text-[#111111] hover:border-[#111111]'
                   }`}
                 >
-                  {cat}
+                  {cat.name}
                 </button>
               );
             })}
@@ -222,8 +276,7 @@ export default function CatalogPage({ department = 'all' }) {
 
           <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end">
             <span className="text-xs font-medium text-[#777777]">
-              {filteredProducts.length}{' '}
-              {filteredProducts.length === 1 ? 'piece' : 'pieces'}
+              {totalCount} {totalCount === 1 ? 'piece' : 'pieces'}
             </span>
 
             <button
@@ -247,14 +300,17 @@ export default function CatalogPage({ department = 'all' }) {
             <div className="relative flex items-center rounded-full border border-[#E5E5E5] bg-white px-4 py-2">
               <select
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
+                onChange={(e) => {
+                  setSortBy(e.target.value);
+                  setPage(1);
+                }}
                 aria-label="Sort products"
                 className="bg-transparent pr-1 text-xs font-semibold text-[#111111] outline-none"
               >
-                <option value="featured">Sort: Featured</option>
-                <option value="new">Sort: Newest Arrivals</option>
+                <option value="newest">Sort: Newest Arrivals</option>
                 <option value="price-asc">Price: Low to High</option>
                 <option value="price-desc">Price: High to Low</option>
+                <option value="name-asc">Name: A to Z</option>
               </select>
             </div>
           </div>
@@ -284,9 +340,10 @@ export default function CatalogPage({ department = 'all' }) {
                           <button
                             key={size}
                             type="button"
-                            onClick={() =>
-                              setSelectedSize(active ? null : size)
-                            }
+                            onClick={() => {
+                              setSelectedSize(active ? null : size);
+                              setPage(1);
+                            }}
                             className={`rounded-lg border px-3.5 py-2 text-xs font-bold transition-colors ${
                               active
                                 ? 'border-[#111111] bg-[#111111] text-[#F5F4F0]'
@@ -312,9 +369,10 @@ export default function CatalogPage({ department = 'all' }) {
                           <button
                             key={color.name}
                             type="button"
-                            onClick={() =>
-                              setSelectedColor(active ? null : color.name)
-                            }
+                            onClick={() => {
+                              setSelectedColor(active ? null : color.name);
+                              setPage(1);
+                            }}
                             className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                               active
                                 ? 'border-[#111111] bg-[#111111] text-[#F5F4F0]'
@@ -344,7 +402,10 @@ export default function CatalogPage({ department = 'all' }) {
                           <button
                             key={range.id}
                             type="button"
-                            onClick={() => setSelectedPrice(range.id)}
+                            onClick={() => {
+                              setSelectedPrice(range.id);
+                              setPage(1);
+                            }}
                             className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
                               active
                                 ? 'border-[#111111] bg-[#111111] text-[#F5F4F0]'
@@ -419,7 +480,36 @@ export default function CatalogPage({ department = 'all' }) {
         )}
 
         {/* Product Grid */}
-        {filteredProducts.length === 0 ? (
+        {catalogError ? (
+          <div className="rounded-[20px] border border-red-200 bg-red-50 py-16 text-center">
+            <p className="text-base font-semibold text-red-700">
+              {catalogError}
+            </p>
+            <button
+              type="button"
+              onClick={loadProducts}
+              className="btn-secondary mt-5"
+            >
+              Retry
+            </button>
+          </div>
+        ) : catalogLoading ? (
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="animate-pulse overflow-hidden rounded-[18px] border border-[#E5E5E5] bg-white"
+              >
+                <div className="aspect-[4/5] bg-[#EAE8E2]" />
+                <div className="p-4 sm:p-5">
+                  <div className="h-3 w-1/3 rounded bg-[#EAE8E2]" />
+                  <div className="mt-2 h-4 w-3/4 rounded bg-[#EAE8E2]" />
+                  <div className="mt-4 h-4 w-1/4 rounded bg-[#EAE8E2]" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : displayedProducts.length === 0 ? (
           <div className="rounded-[20px] border border-[#E5E5E5] bg-white py-20 text-center">
             <p className="text-lg font-semibold text-[#111111]">
               No pieces match your current filters.
@@ -436,11 +526,52 @@ export default function CatalogPage({ department = 'all' }) {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {filteredProducts.map((product, index) => (
-              <ProductCard key={product.id} product={product} index={index} />
-            ))}
-          </div>
+          <>
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {displayedProducts.map((product, index) => (
+                <ProductCard key={product.id} product={product} index={index} />
+              ))}
+            </div>
+
+            {totalPages > 1 && (
+              <div className="mt-12 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#E5E5E5] bg-white px-4 py-2 text-xs font-semibold text-[#111111] transition-colors hover:border-[#111111] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronLeft size={14} />
+                  Previous
+                </button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map(
+                  (pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => setPage(pageNum)}
+                      className={`flex h-9 w-9 items-center justify-center rounded-full border text-xs font-bold transition-colors ${
+                        pageNum === page
+                          ? 'border-[#111111] bg-[#111111] text-[#F5F4F0]'
+                          : 'border-[#E5E5E5] bg-white text-[#111111] hover:border-[#111111]'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#E5E5E5] bg-white px-4 py-2 text-xs font-semibold text-[#111111] transition-colors hover:border-[#111111] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Next
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

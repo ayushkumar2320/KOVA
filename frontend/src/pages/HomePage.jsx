@@ -1,22 +1,56 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useDispatch } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import { motion } from 'framer-motion';
 import { ArrowRight, ArrowUpRight, Check } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
-import { PRODUCTS } from '../data/products';
+import {
+  fetchFeaturedProducts,
+  selectHomeError,
+  selectHomeLoading,
+  selectHomeProducts,
+} from '../store/productSlice';
 import { showToast } from '../store/uiSlice';
 import { newsletterApi, USE_MOCK_DATA } from '../services/api';
 
 const HERO_EASE = [0.22, 1, 0.36, 1];
 
+function ProductGridSkeleton({ count = 4 }) {
+  return (
+    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+      {Array.from({ length: count }).map((_, idx) => (
+        <div
+          key={idx}
+          className="animate-pulse overflow-hidden rounded-[18px] border border-[#E5E5E5] bg-white"
+        >
+          <div className="aspect-[4/5] bg-[#EAE8E2]" />
+          <div className="p-4 sm:p-5">
+            <div className="h-3 w-1/3 rounded bg-[#EAE8E2]" />
+            <div className="mt-2 h-4 w-3/4 rounded bg-[#EAE8E2]" />
+            <div className="mt-4 h-4 w-1/4 rounded bg-[#EAE8E2]" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function HomePage() {
   const dispatch = useDispatch();
+  const homeProducts = useSelector(selectHomeProducts);
+  const homeLoading = useSelector(selectHomeLoading);
+  const homeError = useSelector(selectHomeError);
   const [email, setEmail] = useState('');
   const [subscribed, setSubscribed] = useState(false);
 
-  const trendingProducts = PRODUCTS.filter((p) => p.isTrending).slice(0, 8);
-  const newArrivals = PRODUCTS.filter((p) => p.isNewArrival).slice(0, 4);
+  useEffect(() => {
+    if (homeProducts.length === 0) {
+      dispatch(fetchFeaturedProducts());
+    }
+  }, [dispatch, homeProducts.length]);
+
+  const trendingProducts = homeProducts.slice(0, 8);
+  const newArrivals = homeProducts.slice(0, 4);
 
   const handleSubscribe = async (e) => {
     e.preventDefault();
@@ -211,11 +245,32 @@ export default function HomePage() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {trendingProducts.map((product, index) => (
-            <ProductCard key={product.id} product={product} index={index} />
-          ))}
-        </div>
+        {homeError ? (
+          <div className="rounded-[20px] border border-red-200 bg-red-50 px-6 py-12 text-center">
+            <p className="text-sm font-medium text-red-700">{homeError}</p>
+            <button
+              type="button"
+              onClick={() => dispatch(fetchFeaturedProducts())}
+              className="btn-secondary mt-4"
+            >
+              Retry
+            </button>
+          </div>
+        ) : homeLoading && homeProducts.length === 0 ? (
+          <ProductGridSkeleton count={4} />
+        ) : trendingProducts.length === 0 ? (
+          <div className="rounded-[20px] border border-[#E5E5E5] bg-white py-16 text-center">
+            <p className="text-sm font-medium text-[#777777]">
+              No products available right now.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            {trendingProducts.map((product, index) => (
+              <ProductCard key={product.id} product={product} index={index} />
+            ))}
+          </div>
+        )}
       </section>
 
       {/* 4. NEW ARRIVALS */}
@@ -233,11 +288,32 @@ export default function HomePage() {
             </Link>
           </div>
 
-          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            {newArrivals.map((product, index) => (
-              <ProductCard key={product.id} product={product} index={index} />
-            ))}
-          </div>
+          {homeError ? (
+            <div className="rounded-[20px] border border-red-200 bg-red-50 px-6 py-12 text-center">
+              <p className="text-sm font-medium text-red-700">{homeError}</p>
+              <button
+                type="button"
+                onClick={() => dispatch(fetchFeaturedProducts())}
+                className="btn-secondary mt-4"
+              >
+                Retry
+              </button>
+            </div>
+          ) : homeLoading && homeProducts.length === 0 ? (
+            <ProductGridSkeleton count={4} />
+          ) : newArrivals.length === 0 ? (
+            <div className="rounded-[20px] border border-[#E5E5E5] bg-[#F5F4F0] py-16 text-center">
+              <p className="text-sm font-medium text-[#777777]">
+                No new arrivals available right now.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+              {newArrivals.map((product, index) => (
+                <ProductCard key={product.id} product={product} index={index} />
+              ))}
+            </div>
+          )}
         </div>
       </section>
 

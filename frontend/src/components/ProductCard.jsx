@@ -1,53 +1,89 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { motion } from 'framer-motion';
 import { Heart, Plus } from 'lucide-react';
-import { addToCart } from '../store/cartSlice';
-import { selectWishlistIds, toggleWishlist } from '../store/wishlistSlice';
+import { addCartItem } from '../store/cartSlice';
+import { selectWishlistIds, toggleWishlistItem } from '../store/wishlistSlice';
 import { showToast } from '../store/uiSlice';
-import { formatPrice } from '../data/products';
+import { findVariant, formatPrice } from '../utils/productAdapter';
 
 const QUICK_SIZES = ['S', 'M', 'L', 'XL'];
 
 export default function ProductCard({ product, index = 0 }) {
   const dispatch = useDispatch();
+  const navigate = useNavigate();
   const wishlistIds = useSelector(selectWishlistIds);
   const isWishlisted = wishlistIds.includes(product.id);
   const [activeColorIdx, setActiveColorIdx] = useState(0);
 
-  const activeColor = product.colors[activeColorIdx] || product.colors[0];
+  const colors = product.colors || [];
+  const activeColor = colors[activeColorIdx] ||
+    colors[0] || { name: 'Default', hex: '#111111', image: product.image };
   const displayImage = activeColor?.image || product.image;
 
-  const handleQuickAdd = (e, size = 'L') => {
+  const handleQuickAdd = async (e, size) => {
     e.preventDefault();
     e.stopPropagation();
-    dispatch(
-      addToCart({
-        product,
-        color: activeColor,
-        size,
-        quantity: 1,
-      })
-    );
-    dispatch(
-      showToast({
-        message: `Added ${product.name} (${size}) to bag`,
-      })
-    );
+    const variant = findVariant(product, activeColor?.name, size);
+    if (!variant || variant.stock <= 0) {
+      dispatch(
+        showToast({ message: `Select options on ${product.name} to add to bag` })
+      );
+      navigate(`/product/${product.slug}`);
+      return;
+    }
+
+    try {
+      await dispatch(
+        addCartItem({
+          product,
+          color: activeColor,
+          size,
+          variantId: variant.id,
+          availableStock: variant.stock,
+          quantity: 1,
+        })
+      ).unwrap();
+      dispatch(
+        showToast({
+          message: `Added ${product.name} (${size}) to bag`,
+        })
+      );
+    } catch (errMessage) {
+      dispatch(
+        showToast({
+          message:
+            typeof errMessage === 'string'
+              ? errMessage
+              : 'Could not add item to bag',
+        })
+      );
+    }
   };
 
-  const handleToggleWishlist = (e) => {
+  const handleToggleWishlist = async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    dispatch(toggleWishlist(product.id));
-    dispatch(
-      showToast({
-        message: isWishlisted
-          ? `Removed from wishlist`
-          : `Saved ${product.name} to wishlist`,
-      })
-    );
+    try {
+      const result = await dispatch(toggleWishlistItem(product.id)).unwrap();
+      dispatch(
+        showToast({
+          message: result.inWishlist
+            ? `Saved ${product.name} to wishlist`
+            : 'Removed from wishlist',
+        })
+      );
+    } catch (errMessage) {
+      dispatch(
+        showToast({
+          message:
+            typeof errMessage === 'string'
+              ? errMessage
+              : 'Could not update wishlist',
+        })
+      );
+    }
   };
 
   return (
@@ -110,16 +146,27 @@ export default function ProductCard({ product, index = 0 }) {
               </span>
             </div>
             <div className="grid grid-cols-4 gap-1.5">
-              {QUICK_SIZES.map((size) => (
-                <button
-                  key={size}
-                  type="button"
-                  onClick={(e) => handleQuickAdd(e, size)}
-                  className="rounded-lg border border-[#E5E5E5] py-1.5 text-[11px] font-semibold text-[#111111] transition-colors hover:border-[#111111] hover:bg-[#111111] hover:text-white"
-                >
-                  {size}
-                </button>
-              ))}
+              {QUICK_SIZES.map((size) => {
+                const variant = findVariant(product, activeColor?.name, size);
+                const inStock = variant
+                  ? variant.stock > 0
+                  : Boolean(product.sizes?.includes(size));
+                return (
+                  <button
+                    key={size}
+                    type="button"
+                    disabled={!inStock}
+                    onClick={(e) => handleQuickAdd(e, size)}
+                    className={`rounded-lg border py-1.5 text-[11px] font-semibold transition-colors ${
+                      inStock
+                        ? 'border-[#E5E5E5] text-[#111111] hover:border-[#111111] hover:bg-[#111111] hover:text-white'
+                        : 'cursor-not-allowed border-[#E5E5E5] bg-[#F5F4F0] text-[#A3A3A3] line-through'
+                    }`}
+                  >
+                    {size}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -134,9 +181,14 @@ export default function ProductCard({ product, index = 0 }) {
             </span>
             <button
               type="button"
-              onClick={(e) => handleQuickAdd(e, 'L')}
-              aria-label={`Quick add ${product.name}`}
-              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#E5E5E5] text-[#111111] transition-colors hover:border-[#111111] hover:bg-[#111111] hover:text-white md:hidden"
+              disabled={product.totalStock === 0}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                navigate(`/product/${product.slug}`);
+              }}
+              aria-label={`Select options for ${product.name}`}
+              className="flex h-7 w-7 items-center justify-center rounded-full border border-[#E5E5E5] text-[#111111] transition-colors hover:border-[#111111] hover:bg-[#111111] hover:text-white disabled:cursor-not-allowed disabled:opacity-40 md:hidden"
             >
               <Plus size={14} />
             </button>
@@ -152,7 +204,7 @@ export default function ProductCard({ product, index = 0 }) {
         <div className="mt-4 flex items-center justify-between gap-3">
           {/* Color Swatches */}
           <div className="flex items-center gap-1.5">
-            {product.colors.map((color, idx) => (
+            {colors.map((color, idx) => (
               <button
                 key={color.name}
                 type="button"

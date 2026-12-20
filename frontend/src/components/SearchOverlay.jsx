@@ -1,10 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, ArrowUpRight, Search, X } from 'lucide-react';
 import { selectSearchOpen, setSearchOpen } from '../store/uiSlice';
-import { PRODUCTS, formatPrice } from '../data/products';
+import {
+  searchProducts,
+  selectSearchError,
+  selectSearchLoading,
+  selectSearchResults,
+  selectSearchTotal,
+} from '../store/productSlice';
+import { formatPrice } from '../utils/productAdapter';
 
 const QUICK_TERMS = ['Oversized', 'Hoodie', 'Graphic', 'Bone', 'Obsidian', 'Basic'];
 
@@ -12,6 +19,11 @@ export default function SearchOverlay() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const isOpen = useSelector(selectSearchOpen);
+  const results = useSelector(selectSearchResults);
+  const total = useSelector(selectSearchTotal);
+  const loading = useSelector(selectSearchLoading);
+  const error = useSelector(selectSearchError);
+
   const [query, setQuery] = useState('');
   const inputRef = useRef(null);
 
@@ -31,25 +43,21 @@ export default function SearchOverlay() {
   }, [isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return undefined;
+    const delay = query.trim() ? 300 : 0;
+    const timer = setTimeout(() => {
+      dispatch(searchProducts(query));
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [dispatch, isOpen, query]);
+
+  useEffect(() => {
     const onKeyDown = (e) => {
       if (e.key === 'Escape' && isOpen) dispatch(setSearchOpen(false));
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dispatch, isOpen]);
-
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return PRODUCTS.slice(0, 4);
-    return PRODUCTS.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.category.toLowerCase().includes(q) ||
-        p.department.toLowerCase().includes(q) ||
-        p.colors.some((c) => c.name.toLowerCase().includes(q)) ||
-        p.description.toLowerCase().includes(q)
-    );
-  }, [query]);
 
   return (
     <AnimatePresence>
@@ -115,8 +123,10 @@ export default function SearchOverlay() {
               <div className="mt-8">
                 <div className="mb-4 flex items-center justify-between gap-4">
                   <p className="label-eyebrow">
-                    {query.trim()
-                      ? `${results.length} Result${results.length === 1 ? '' : 's'}`
+                    {loading
+                      ? 'Searching...'
+                      : query.trim()
+                      ? `${total} Result${total === 1 ? '' : 's'}`
                       : 'Featured Pieces'}
                   </p>
                   {query.trim() && results.length > 0 && (
@@ -131,7 +141,31 @@ export default function SearchOverlay() {
                   )}
                 </div>
 
-                {results.length === 0 ? (
+                {error ? (
+                  <div className="rounded-2xl border border-red-200 bg-red-50 py-10 text-center">
+                    <p className="text-sm font-medium text-red-700">{error}</p>
+                    <button
+                      type="button"
+                      onClick={() => dispatch(searchProducts(query))}
+                      className="btn-secondary mt-4"
+                    >
+                      Retry Search
+                    </button>
+                  </div>
+                ) : loading && results.length === 0 ? (
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                    {[0, 1, 2, 3].map((idx) => (
+                      <div
+                        key={idx}
+                        className="animate-pulse rounded-2xl border border-[#E5E5E5] bg-white p-3"
+                      >
+                        <div className="aspect-[4/5] rounded-xl bg-[#EAE8E2]" />
+                        <div className="mt-3 h-3 w-1/2 rounded bg-[#EAE8E2]" />
+                        <div className="mt-2 h-4 w-3/4 rounded bg-[#EAE8E2]" />
+                      </div>
+                    ))}
+                  </div>
+                ) : results.length === 0 ? (
                   <div className="rounded-2xl border border-[#E5E5E5] bg-white py-12 text-center">
                     <p className="text-base font-medium text-[#111111]">
                       No garments match “{query}”

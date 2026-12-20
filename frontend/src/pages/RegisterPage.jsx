@@ -1,23 +1,57 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useDispatch } from 'react-redux';
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useDispatch, useSelector } from 'react-redux';
 import { ArrowRight } from 'lucide-react';
-import { setAuthUser } from '../store/authSlice';
+import {
+  clearAuthError,
+  registerUser,
+  selectAuthInitialized,
+  selectCurrentUser,
+} from '../store/authSlice';
 import { showToast } from '../store/uiSlice';
-import { authApi, USE_MOCK_DATA } from '../services/api';
+
+function getRedirectTarget(location) {
+  const from = location.state?.from;
+  if (!from) return '/profile';
+  if (typeof from === 'string') return from;
+  return `${from.pathname || '/profile'}${from.search || ''}${from.hash || ''}`;
+}
 
 export default function RegisterPage() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
+  const location = useLocation();
+  const user = useSelector(selectCurrentUser);
+  const initialized = useSelector(selectAuthInitialized);
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [confirmationSent, setConfirmationSent] = useState(false);
+
+  const redirectTo = getRedirectTarget(location);
+
+  useEffect(() => {
+    dispatch(clearAuthError());
+  }, [dispatch]);
+
+  useEffect(() => {
+    if (initialized && user) {
+      navigate(redirectTo, { replace: true });
+    }
+  }, [initialized, user, navigate, redirectTo]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setConfirmationSent(false);
+
+    if (!name.trim()) {
+      setError('Please enter your full name.');
+      return;
+    }
 
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
@@ -27,32 +61,26 @@ export default function RegisterPage() {
     setLoading(true);
 
     try {
-      if (!USE_MOCK_DATA) {
-        const { data } = await authApi.register({ name, email, password });
-        dispatch(setAuthUser({ user: data.user, token: data.access_token }));
-      } else {
+      const result = await dispatch(
+        registerUser({ name, email, password })
+      ).unwrap();
+
+      if (result.requiresEmailConfirmation) {
+        setConfirmationSent(true);
         dispatch(
-          setAuthUser({
-            user: {
-              id: `demo-user-${Date.now()}`,
-              name: name.trim(),
-              email: email.trim(),
-              memberSince: new Date().toLocaleDateString('en-US', {
-                month: 'long',
-                year: 'numeric',
-              }),
-              city: '',
-            },
-            token: 'demo-jwt-token',
+          showToast({
+            message: 'Account created. Check your email to confirm your address.',
           })
         );
+      } else {
+        dispatch(showToast({ message: `Welcome to KOVA®, ${name.trim()}` }));
+        navigate(redirectTo, { replace: true });
       }
-
-      dispatch(showToast({ message: `Welcome to KOVA®, ${name.trim()}` }));
-      navigate('/profile');
-    } catch (err) {
+    } catch (errMessage) {
       setError(
-        err?.response?.data?.detail || 'Could not create account. Please try again.'
+        typeof errMessage === 'string'
+          ? errMessage
+          : 'Could not create account. Please try again.'
       );
     } finally {
       setLoading(false);
@@ -74,6 +102,20 @@ export default function RegisterPage() {
           {error && (
             <div className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
               {error}
+            </div>
+          )}
+
+          {confirmationSent && (
+            <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+              Account created. Please check your email inbox to confirm your
+              address before signing in.{' '}
+              <Link
+                to="/login"
+                state={location.state}
+                className="font-semibold underline underline-offset-4"
+              >
+                Go to Sign In
+              </Link>
             </div>
           )}
 
@@ -135,6 +177,7 @@ export default function RegisterPage() {
             Already have an account?{' '}
             <Link
               to="/login"
+              state={location.state}
               className="font-semibold text-[#111111] underline underline-offset-4 hover:opacity-70"
             >
               Sign in

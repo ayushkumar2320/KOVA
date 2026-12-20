@@ -1,12 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { Heart, LogOut, Package, User } from 'lucide-react';
 import {
+  fetchProfile,
   logoutUser,
+  selectAuthLoading,
   selectCurrentUser,
   selectOrders,
-  updateProfile,
+  selectUserProfile,
+  updateUserProfile,
 } from '../store/authSlice';
 import { selectWishlistIds } from '../store/wishlistSlice';
 import { showToast } from '../store/uiSlice';
@@ -15,11 +18,28 @@ export default function ProfilePage() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const user = useSelector(selectCurrentUser);
+  const profile = useSelector(selectUserProfile);
+  const authLoading = useSelector(selectAuthLoading);
   const orders = useSelector(selectOrders);
   const wishlistCount = useSelector(selectWishlistIds).length;
 
-  const [name, setName] = useState(user?.name || '');
-  const [city, setCity] = useState(user?.city || '');
+  const [fullName, setFullName] = useState(
+    profile?.full_name || user?.full_name || user?.name || ''
+  );
+  const [phone, setPhone] = useState(profile?.phone || user?.phone || '');
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    if (user && !profile) {
+      dispatch(fetchProfile());
+    }
+  }, [dispatch, user, profile]);
+
+  useEffect(() => {
+    setFullName(profile?.full_name || user?.full_name || user?.name || '');
+    setPhone(profile?.phone || user?.phone || '');
+  }, [profile, user]);
 
   if (!user) {
     return (
@@ -45,17 +65,58 @@ export default function ProfilePage() {
     );
   }
 
-  const handleSave = (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
-    dispatch(updateProfile({ name: name.trim(), city: city.trim() }));
-    dispatch(showToast({ message: 'Profile updated' }));
+    setFormError('');
+
+    const trimmedName = fullName.trim();
+    const trimmedPhone = phone.trim();
+
+    if (!trimmedName) {
+      setFormError('Full name is required.');
+      return;
+    }
+
+    if (trimmedPhone && (trimmedPhone.length < 5 || trimmedPhone.length > 20)) {
+      setFormError('Phone number must be between 5 and 20 characters.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await dispatch(
+        updateUserProfile({
+          full_name: trimmedName,
+          phone: trimmedPhone || undefined,
+        })
+      ).unwrap();
+      dispatch(showToast({ message: 'Profile updated' }));
+    } catch (errMessage) {
+      setFormError(
+        typeof errMessage === 'string'
+          ? errMessage
+          : 'Could not update profile. Please try again.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleLogout = () => {
-    dispatch(logoutUser());
+  const handleLogout = async () => {
+    await dispatch(logoutUser());
     dispatch(showToast({ message: 'Signed out' }));
-    navigate('/');
+    navigate('/', { replace: true });
   };
+
+  const displayName =
+    profile?.full_name || user.full_name || user.name || user.email;
+  const currentRole = profile?.role || user.role || 'customer';
+  const roleLabel =
+    currentRole === 'admin'
+      ? 'Studio Admin'
+      : currentRole === 'seller'
+        ? 'Approved Seller'
+        : 'Active Member';
 
   return (
     <div className="min-h-screen bg-[#F5F4F0] pb-24 pt-28 sm:pt-36">
@@ -64,13 +125,14 @@ export default function ProfilePage() {
           <div>
             <p className="label-eyebrow">Member Profile</p>
             <h1 className="mt-2 text-4xl font-extrabold tracking-[-0.04em] sm:text-5xl">
-              {user.name}
+              {displayName}
             </h1>
             <p className="mt-2 text-sm text-[#777777]">{user.email}</p>
           </div>
           <button
             type="button"
             onClick={handleLogout}
+            disabled={authLoading}
             className="btn-secondary px-5 py-2.5"
           >
             <LogOut size={14} />
@@ -109,12 +171,45 @@ export default function ProfilePage() {
           <div className="rounded-[18px] border border-[#E5E5E5] bg-white p-6">
             <User size={18} className="text-[#111111]" />
             <p className="mt-4 text-lg font-extrabold text-[#111111]">
-              {user.memberSince || 'Active Member'}
+              {roleLabel}
             </p>
             <p className="mt-1 text-xs font-semibold uppercase tracking-[0.14em] text-[#777777]">
               Studio Membership
             </p>
           </div>
+        </div>
+
+        {/* Role Workspace Shortcut */}
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-[18px] border border-[#E5E5E5] bg-white p-6">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#777777]">
+              {currentRole === 'admin'
+                ? 'Administration'
+                : currentRole === 'seller'
+                  ? 'Seller Studio'
+                  : 'Sell on KOVA®'}
+            </p>
+            <p className="mt-1 text-sm text-[#111111]">
+              {currentRole === 'admin'
+                ? 'Manage sellers, product approvals, orders, customers, and categories.'
+                : currentRole === 'seller'
+                  ? 'Manage your products, variants, images, and incoming orders.'
+                  : 'Apply for a verified seller account to list your streetwear pieces.'}
+            </p>
+          </div>
+          {currentRole === 'admin' ? (
+            <Link to="/admin" className="btn-primary px-5 py-2.5">
+              Admin Dashboard
+            </Link>
+          ) : currentRole === 'seller' ? (
+            <Link to="/seller" className="btn-primary px-5 py-2.5">
+              Seller Dashboard
+            </Link>
+          ) : (
+            <Link to="/seller/apply" className="btn-secondary px-5 py-2.5">
+              Apply as Seller
+            </Link>
+          )}
         </div>
 
         {/* Edit Profile Form */}
@@ -125,6 +220,11 @@ export default function ProfilePage() {
           <h2 className="text-lg font-extrabold tracking-[-0.02em]">
             Account Details
           </h2>
+          {formError && (
+            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
+              {formError}
+            </div>
+          )}
           <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-[0.12em] text-[#777777]">
@@ -132,26 +232,27 @@ export default function ProfilePage() {
               </label>
               <input
                 type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
                 className="input-editorial"
               />
             </div>
             <div>
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-[0.12em] text-[#777777]">
-                City / Location
+                Phone Number
               </label>
               <input
-                type="text"
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                placeholder="New York, USA"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+1 555 010 9988"
                 className="input-editorial"
               />
             </div>
           </div>
-          <button type="submit" className="btn-primary mt-6">
-            Save Changes
+          <button type="submit" disabled={saving} className="btn-primary mt-6">
+            {saving ? 'Saving...' : 'Save Changes'}
           </button>
         </form>
       </div>

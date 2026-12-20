@@ -1,39 +1,120 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
-import { CreditCard, Lock, Truck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Lock } from 'lucide-react';
 import {
-  clearCart,
+  fetchCart,
   selectCartItems,
+  selectCartLoading,
   selectCartSubtotal,
 } from '../store/cartSlice';
-import { addOrder, selectCurrentUser } from '../store/authSlice';
+import { selectCurrentUser } from '../store/authSlice';
 import { showToast } from '../store/uiSlice';
-import { formatPrice } from '../data/products';
+import { orderApi } from '../services/api';
+import { formatPrice } from '../utils/productAdapter';
+
+function extractOrderError(err) {
+  const status = err?.response?.status;
+  if (status === 401) {
+    return 'Your session has expired. Please sign in again to place your order.';
+  }
+  const detail = err?.response?.data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail) && detail[0]?.msg) {
+    const field = Array.isArray(detail[0]?.loc)
+      ? detail[0].loc[detail[0].loc.length - 1]
+      : '';
+    return field ? `${field}: ${detail[0].msg}` : detail[0].msg;
+  }
+  return 'Could not place your order. Please verify your details and try again.';
+}
 
 export default function CheckoutPage() {
   const dispatch = useDispatch();
-  const navigate = useNavigate();
   const items = useSelector(selectCartItems);
   const subtotal = useSelector(selectCartSubtotal);
+  const cartLoading = useSelector(selectCartLoading);
   const user = useSelector(selectCurrentUser);
 
-  const [paymentMethod, setPaymentMethod] = useState('card');
+  const submitLockRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [createdOrder, setCreatedOrder] = useState(null);
+
   const [form, setForm] = useState({
-    fullName: user?.name || '',
-    email: user?.email || '',
-    phone: '',
+    fullName: user?.full_name || user?.name || '',
+    phone: user?.phone || '',
     line1: '',
     city: '',
     state: '',
     postalCode: '',
-    country: 'United States',
+    country: 'India',
+    deliveryInstructions: '',
   });
 
-  const shipping = subtotal >= 120 || subtotal === 0 ? 0 : 12;
-  const tax = +(subtotal * 0.08).toFixed(2);
-  const total = +(subtotal + shipping + tax).toFixed(2);
+  useEffect(() => {
+    if (user) {
+      dispatch(fetchCart());
+      setForm((prev) => ({
+        ...prev,
+        fullName: prev.fullName || user.full_name || user.name || '',
+        phone: prev.phone || user.phone || '',
+      }));
+    }
+  }, [dispatch, user]);
+
+  if (createdOrder) {
+    return (
+      <div className="min-h-screen bg-[#F5F4F0] pb-24 pt-28 sm:pt-36">
+        <div className="container-editorial max-w-2xl">
+          <div className="rounded-[22px] border border-[#E5E5E5] bg-white p-8 text-center shadow-soft sm:p-12">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50 text-emerald-700">
+              <CheckCircle2 size={28} />
+            </div>
+            <p className="label-eyebrow mt-5 text-emerald-700">
+              Order Confirmed
+            </p>
+            <h1 className="mt-2 text-3xl font-extrabold tracking-[-0.035em] text-[#111111] sm:text-4xl">
+              Order #{createdOrder.id}
+            </h1>
+            <p className="mt-3 text-sm text-[#555555]">
+              Thank you — your order has been placed and is currently{' '}
+              <span className="font-semibold uppercase text-[#111111]">
+                {createdOrder.status}
+              </span>
+              . Total charged:{' '}
+              <span className="font-bold text-[#111111]">
+                ${Number(createdOrder.total_amount).toFixed(2)}
+              </span>
+              .
+            </p>
+
+            <div className="mt-8 flex flex-wrap justify-center gap-3">
+              <Link
+                to="/orders"
+                state={{ newOrderId: createdOrder.id }}
+                className="btn-primary"
+              >
+                View My Orders
+                <ArrowRight size={15} />
+              </Link>
+              <Link to="/shop" className="btn-secondary">
+                Continue Shopping
+              </Link>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (cartLoading && items.length === 0) {
+    return (
+      <div className="container-editorial flex min-h-[75vh] items-center justify-center pt-24">
+        <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#111111] border-t-transparent" />
+      </div>
+    );
+  }
 
   if (items.length === 0) {
     return (
@@ -51,52 +132,76 @@ export default function CheckoutPage() {
   const handleChange = (e) =>
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
 
-  const handlePlaceOrder = (e) => {
+  const validateForm = () => {
+    if (form.fullName.trim().length < 2) {
+      return 'Full name must be at least 2 characters.';
+    }
+    if (form.phone.trim().length < 5) {
+      return 'Please enter a valid phone number (at least 5 characters).';
+    }
+    if (form.line1.trim().length < 4) {
+      return 'Street address must be at least 4 characters.';
+    }
+    if (form.city.trim().length < 2) {
+      return 'Please enter your city.';
+    }
+    if (form.state.trim().length < 2) {
+      return 'Please enter your state or province.';
+    }
+    if (form.postalCode.trim().length < 3) {
+      return 'Please enter a valid postal code.';
+    }
+    if (form.country.trim().length < 2) {
+      return 'Please enter your country.';
+    }
+    return '';
+  };
+
+  const handlePlaceOrder = async (e) => {
     e.preventDefault();
+    if (submitLockRef.current || submitting) return;
+
+    const validationError = validateForm();
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    setError('');
+    submitLockRef.current = true;
     setSubmitting(true);
 
-    const newOrder = {
-      id: `KOVA-2026-${String(Math.floor(1000 + Math.random() * 9000))}`,
-      date: new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      }),
-      status: 'Processing',
-      paymentMethod:
-        paymentMethod === 'card' ? 'Card •••• 4242 (Demo)' : 'Cash on Delivery',
-      shippingAddress: {
-        fullName: form.fullName,
-        line1: form.line1,
-        city: form.city,
-        state: form.state,
-        postalCode: form.postalCode,
-        country: form.country,
+    const payload = {
+      shipping_address: {
+        full_name: form.fullName.trim(),
+        phone: form.phone.trim(),
+        address_line1: form.line1.trim(),
+        city: form.city.trim(),
+        state: form.state.trim(),
+        postal_code: form.postalCode.trim(),
+        country: form.country.trim(),
       },
-      subtotal,
-      shipping,
-      tax,
-      total,
-      items: items.map((item) => ({
-        productId: item.productId,
-        slug: item.slug,
-        name: item.name,
-        image: item.image,
-        colorName: item.colorName,
-        size: item.size,
-        quantity: item.quantity,
-        price: item.price,
-      })),
     };
+    const instructions = form.deliveryInstructions.trim();
+    if (instructions) {
+      payload.delivery_instructions = instructions;
+    }
 
-    setTimeout(() => {
-      dispatch(addOrder(newOrder));
-      dispatch(clearCart());
+    try {
+      const { data } = await orderApi.checkout(payload);
+      await dispatch(fetchCart());
+      setCreatedOrder(data);
       dispatch(
-        showToast({ message: `Order ${newOrder.id} placed successfully` })
+        showToast({ message: `Order #${data.id} placed successfully` })
       );
-      navigate('/orders', { state: { newOrderId: newOrder.id } });
-    }, 600);
+    } catch (err) {
+      const msg = extractOrderError(err);
+      setError(msg);
+      dispatch(showToast({ message: msg }));
+      submitLockRef.current = false;
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -113,15 +218,26 @@ export default function CheckoutPage() {
           onSubmit={handlePlaceOrder}
           className="mt-10 grid grid-cols-1 gap-10 lg:grid-cols-12"
         >
-          {/* Left: Shipping & Payment */}
+          {/* Left: Shipping & Delivery Instructions */}
           <div className="space-y-8 lg:col-span-7">
+            {error && (
+              <div className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-xs font-medium text-red-700">
+                {error}
+              </div>
+            )}
+
             <section className="rounded-[20px] border border-[#E5E5E5] bg-white p-6 sm:p-8">
-              <h2 className="text-lg font-extrabold tracking-[-0.02em]">
-                1. Contact & Shipping
-              </h2>
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-extrabold tracking-[-0.02em]">
+                  1. Contact & Shipping
+                </h2>
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#777777]">
+                  <Lock size={12} /> Verified Cart
+                </span>
+              </div>
 
               <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="sm:col-span-2">
+                <div>
                   <label className="mb-1.5 block text-xs font-semibold uppercase tracking-[0.12em] text-[#777777]">
                     Full Name
                   </label>
@@ -129,23 +245,10 @@ export default function CheckoutPage() {
                     type="text"
                     name="fullName"
                     required
+                    minLength={2}
                     value={form.fullName}
                     onChange={handleChange}
-                    placeholder="Jordan Alvarez"
-                    className="input-editorial"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-[0.12em] text-[#777777]">
-                    Email
-                  </label>
-                  <input
-                    type="email"
-                    name="email"
-                    required
-                    value={form.email}
-                    onChange={handleChange}
-                    placeholder="you@example.com"
+                    placeholder="Aarav Mehta"
                     className="input-editorial"
                   />
                 </div>
@@ -157,9 +260,10 @@ export default function CheckoutPage() {
                     type="tel"
                     name="phone"
                     required
+                    minLength={5}
                     value={form.phone}
                     onChange={handleChange}
-                    placeholder="+1 (555) 234-5678"
+                    placeholder="+1 555 234 5678"
                     className="input-editorial"
                   />
                 </div>
@@ -171,6 +275,7 @@ export default function CheckoutPage() {
                     type="text"
                     name="line1"
                     required
+                    minLength={4}
                     value={form.line1}
                     onChange={handleChange}
                     placeholder="14 Mercer Street, Apt 4B"
@@ -185,6 +290,7 @@ export default function CheckoutPage() {
                     type="text"
                     name="city"
                     required
+                    minLength={2}
                     value={form.city}
                     onChange={handleChange}
                     placeholder="New York"
@@ -199,6 +305,7 @@ export default function CheckoutPage() {
                     type="text"
                     name="state"
                     required
+                    minLength={2}
                     value={form.state}
                     onChange={handleChange}
                     placeholder="NY"
@@ -213,6 +320,7 @@ export default function CheckoutPage() {
                     type="text"
                     name="postalCode"
                     required
+                    minLength={3}
                     value={form.postalCode}
                     onChange={handleChange}
                     placeholder="10013"
@@ -227,64 +335,26 @@ export default function CheckoutPage() {
                     type="text"
                     name="country"
                     required
+                    minLength={2}
                     value={form.country}
                     onChange={handleChange}
                     className="input-editorial"
                   />
                 </div>
-              </div>
-            </section>
-
-            <section className="rounded-[20px] border border-[#E5E5E5] bg-white p-6 sm:p-8">
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-extrabold tracking-[-0.02em]">
-                  2. Payment Method
-                </h2>
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#777777]">
-                  <Lock size={12} /> Stripe Ready
-                </span>
-              </div>
-
-              <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('card')}
-                  className={`flex items-center gap-3 rounded-xl border p-4 text-left transition-all ${
-                    paymentMethod === 'card'
-                      ? 'border-[#111111] bg-[#111111] text-white'
-                      : 'border-[#E5E5E5] bg-white text-[#111111] hover:border-[#111111]'
-                  }`}
-                >
-                  <CreditCard size={18} />
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-[0.1em]">
-                      Credit / Debit Card
-                    </p>
-                    <p className="mt-0.5 text-[11px] opacity-70">
-                      Demo mode — no charge
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('cod')}
-                  className={`flex items-center gap-3 rounded-xl border p-4 text-left transition-all ${
-                    paymentMethod === 'cod'
-                      ? 'border-[#111111] bg-[#111111] text-white'
-                      : 'border-[#E5E5E5] bg-white text-[#111111] hover:border-[#111111]'
-                  }`}
-                >
-                  <Truck size={18} />
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-[0.1em]">
-                      Cash on Delivery
-                    </p>
-                    <p className="mt-0.5 text-[11px] opacity-70">
-                      Pay upon arrival
-                    </p>
-                  </div>
-                </button>
+                <div className="sm:col-span-2">
+                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-[0.12em] text-[#777777]">
+                    Delivery Instructions (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    name="deliveryInstructions"
+                    maxLength={500}
+                    value={form.deliveryInstructions}
+                    onChange={handleChange}
+                    placeholder="Leave with concierge or ring bell"
+                    className="input-editorial"
+                  />
+                </div>
               </div>
             </section>
           </div>
@@ -315,7 +385,7 @@ export default function CheckoutPage() {
                       </p>
                     </div>
                     <p className="text-sm font-bold text-[#111111]">
-                      {formatPrice(item.price * item.quantity)}
+                      {formatPrice(item.lineTotal)}
                     </p>
                   </div>
                 ))}
@@ -323,38 +393,28 @@ export default function CheckoutPage() {
 
               <div className="mt-6 space-y-3 border-t border-[#E5E5E5] pt-5 text-sm">
                 <div className="flex justify-between text-[#555555]">
-                  <span>Subtotal</span>
+                  <span>Bag Subtotal</span>
                   <span className="font-semibold text-[#111111]">
                     {formatPrice(subtotal)}
                   </span>
                 </div>
-                <div className="flex justify-between text-[#555555]">
-                  <span>Shipping</span>
-                  <span className="font-semibold text-[#111111]">
-                    {shipping === 0 ? 'Free' : formatPrice(shipping)}
-                  </span>
-                </div>
-                <div className="flex justify-between text-[#555555]">
-                  <span>Estimated Tax (8%)</span>
-                  <span className="font-semibold text-[#111111]">
-                    ${tax.toFixed(2)}
-                  </span>
-                </div>
                 <div className="flex justify-between border-t border-[#E5E5E5] pt-4 text-base font-extrabold text-[#111111]">
-                  <span>Total</span>
-                  <span>${total.toFixed(2)}</span>
+                  <span>Authoritative Total</span>
+                  <span>{formatPrice(subtotal)}</span>
                 </div>
               </div>
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="btn-primary mt-7 w-full py-4"
+                className="btn-primary mt-7 w-full py-4 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {submitting ? 'Confirming Order...' : `Place Order — $${total.toFixed(2)}`}
+                {submitting
+                  ? 'Confirming Order...'
+                  : `Place Order — ${formatPrice(subtotal)}`}
               </button>
               <p className="mt-3 text-center text-[11px] text-[#777777]">
-                Demo checkout — order saves immediately to My Orders.
+                Final prices and stock are verified server-side on submission.
               </p>
             </div>
           </div>
